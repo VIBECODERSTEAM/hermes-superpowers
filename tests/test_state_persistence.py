@@ -55,3 +55,17 @@ def test_corrupt_state_file_recovers_cleanly(tmp_path, monkeypatch):
     outcome, rec = state.claim_advisory(key, timeout_s=10.0, now=3000.0)
     assert outcome == "claimed"
     assert rec["status"] == "pending"
+
+
+def test_lock_file_does_not_grow_across_repeated_polls(tmp_path, monkeypatch):
+    state_file = tmp_path / "superpowers-state.json"
+    monkeypatch.setenv("SUPERPOWERS_STATE", str(state_file))
+    import state
+
+    key = state.advisory_key("default", "t_0004", 9)
+    state.claim_advisory(key, timeout_s=10.0, now=4000.0)
+    for i in range(25):
+        state.get_advisory(key, now=4001.0 + i * 0.01)
+    lock_file = state_file.with_suffix(state_file.suffix + ".lock")
+    assert lock_file.exists()
+    assert lock_file.stat().st_size <= 1

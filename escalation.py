@@ -103,13 +103,14 @@ def _is_calling_mom_advice(comment: Any) -> bool:
 def _is_automated_unblock(events: list[Any], idx: int, comments: list[Any]) -> bool:
     """Detect calling-mom automated unblocks (paired with model_override_set or [mom answered])."""
     ev = events[idx]
-    if idx > 0 and events[idx - 1].kind == "model_override_set":
-        if abs(int(ev.created_at) - int(events[idx - 1].created_at)) <= 5:
+    ev_ts = int(ev.created_at)
+    for other in events:
+        if other.kind == "model_override_set" and abs(ev_ts - int(other.created_at)) <= 5:
             return True
     for c in comments:
         body_l = (getattr(c, "body", "") or "").lstrip().lower()
         if body_l.startswith(("[mom answered]", "[olymp answered]")):
-            if 0 <= int(ev.created_at) - int(c.created_at) <= 5:
+            if abs(ev_ts - int(c.created_at)) <= 5:
                 return True
     return False
 
@@ -575,6 +576,10 @@ def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: An
             if info["has_superpowers_advice_for_latest"] or info["has_calling_mom_advice_since_latest"]:
                 return None
 
+            timeout_s = float(sp_cfg["mom_advice_timeout_s"])
+            hook_slice = _hermes.effective_hook_timeout(timeout_s, in_hook=True, raw_config=raw_cfg)
+            hook_start = time.monotonic()
+
             key = state.advisory_key(board, task_id, rev_id)
             rec = state.get_advisory(key)
             if rec is None:
@@ -584,14 +589,20 @@ def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: An
                     return None
                 rec = state.get_advisory(key)
 
-            if rec is None or rec.get("status") in {"completed", "timed_out", "failed"}:
+            if rec is None:
+                return None
+            if rec.get("status") == "timed_out":
+                _record_timeout_note_once(conn, task_id, rev_id, timeout_s)
+                return None
+            if rec.get("status") in {"completed", "failed"}:
                 return None
 
-            # Still pending: wait bounded by <= 0.35 * hook_budget and remaining deadline
-            timeout_s = float(sp_cfg["mom_advice_timeout_s"])
-            hook_slice = _hermes.effective_hook_timeout(timeout_s, in_hook=True, raw_config=raw_cfg)
+            # Still pending: wait only for remaining share of this single hook slice and overall deadline
             deadline_at = float(rec.get("deadline_at") or (time.time() + timeout_s))
-            slice_end = time.monotonic() + max(0.02, min(hook_slice, max(0.0, deadline_at - time.time())))
+            slice_end = min(
+                hook_start + hook_slice,
+                time.monotonic() + max(0.0, deadline_at - time.time()),
+            )
             while time.monotonic() < slice_end:
                 cur = state.get_advisory(key)
                 if cur is None or cur.get("status") in {"completed", "timed_out", "failed"}:

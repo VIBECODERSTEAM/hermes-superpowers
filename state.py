@@ -41,7 +41,7 @@ def _file_lock(target: Path):
             if os.name == "nt":
                 import msvcrt
 
-                fh.seek(0)
+                fh.seek(0, os.SEEK_END)
                 if fh.tell() == 0:
                     fh.write(b"0")
                     fh.flush()

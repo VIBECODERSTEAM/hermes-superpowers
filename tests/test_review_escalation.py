@@ -327,3 +327,87 @@ def test_human_and_local_only_cards_are_never_escalated_and_decision_card_stays_
     res = escalation.process_card_escalation(mock_ctx, conn, dec_id, board="default")
     assert res["action"] == "skipped_protected"
     assert mock_ctx.llm.calls == []
+
+
+def test_pre_tool_does_not_double_wait_hook_slice_on_direct_worker_start(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import escalation
+
+    # hook_budget=0.6s -> single hook slice = 0.35 * 0.6 = 0.21s; must NOT wait 2x (~0.42s)
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 5.0
+    fake_hermes_env.config["plugins"]["hook_callback_timeout"] = 0.6
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Direct start slow Mom")
+
+    def _slow(**kwargs):
+        time.sleep(2.0)
+        return SimpleNamespace(text="late", model="m", usage=SimpleNamespace(input_tokens=1, output_tokens=1, cost_usd=0.0))
+
+    mock_ctx.llm.handler = _slow
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    t0 = time.monotonic()
+    verdict = escalation.on_pre_tool(mock_ctx, tool_name="patch", args={"path": "a.py"})
+    elapsed = time.monotonic() - t0
+    assert isinstance(verdict, dict) and verdict["action"] == "block"
+    assert elapsed < 0.35, f"on_pre_tool double-waited hook slice ({elapsed:.3f}s)"
+
+
+def test_pre_tool_posts_timeout_note_when_pending_expired_before_poll(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import escalation
+    import state
+
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 1.0
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Expired prior tick")
+    rev_id = [e.id for e in fake_hermes_env.db.list_events(conn, tid) if e.kind == "changes_requested"][-1]
+    key = state.advisory_key("default", tid, rev_id)
+
+    # Simulate pending record whose deadline already passed before worker starts
+    state.claim_advisory(key, timeout_s=1.0, now=time.time() - 5.0)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    assert escalation.on_pre_tool(mock_ctx, tool_name="kanban_show", args={}) is None
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    assert any(f"[superpowers/mom-advice-timeout:rev-{rev_id}]" in c.body for c in comments)
+
+
+def test_calling_mom_automated_unblock_with_intervening_comment_does_not_reset_but_you_via_calling_mom_does(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Reject 1")
+    fake_hermes_env.db.block_task(conn, tid, reason="worker capability", kind="capability")
+    # calling-mom pins model, adds escalation comment, THEN unblocks -> automated unblock must NOT reset!
+    fake_hermes_env.db.set_model_override(conn, tid, "deepseek/deepseek-v4.1-flash", provider="openrouter")
+    fake_hermes_env.db.add_comment(conn, tid, "escalation", "Escalated to deepseek/deepseek-v4.1-flash — blocked.")
+    fake_hermes_env.db.unblock_task(conn, tid)
+
+    info = escalation.analyze_card_reviews(
+        fake_hermes_env.db.get_task(conn, tid),
+        fake_hermes_env.db.list_comments(conn, tid),
+        fake_hermes_env.db.list_events(conn, tid),
+        mom_model="deepseek/deepseek-v4.1-flash",
+        reviewer_profile="reviewer",
+    )
+    assert info["active_rejections"] == 1
+
+    # Explicit [you via calling-mom] brief answer DOES reset counters while preserving history
+    fake_hermes_env.db.add_comment(conn, tid, "calling-mom", "[you via calling-mom] Proceed with schema v2.")
+    info2 = escalation.analyze_card_reviews(
+        fake_hermes_env.db.get_task(conn, tid),
+        fake_hermes_env.db.list_comments(conn, tid),
+        fake_hermes_env.db.list_events(conn, tid),
+        mom_model="deepseek/deepseek-v4.1-flash",
+        reviewer_profile="reviewer",
+    )
+    assert info2["active_rejections"] == 0
