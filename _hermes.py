@@ -1,0 +1,280 @@
+"""Isolated Hermes Agent API boundary.
+
+Every unavoidable private Hermes import (``hermes_cli.*``, ``agent.*``) is
+strictly confined to this module so upstream Hermes changes only ever affect one
+file and degrade cleanly instead of crashing the host.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+logger = logging.getLogger(__name__)
+
+try:
+    from agent.redact import redact_for_egress
+except Exception:  # pragma: no cover - optional on minimal test hosts
+    redact_for_egress = None
+
+try:
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    ERROR: str | None = None
+except Exception as exc:  # pragma: no cover - degraded mode when run outside Hermes venv
+    kb = None
+    kbc = None
+    ERROR = f"{type(exc).__name__}: {exc}"
+
+_URL_CREDS = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@", re.I)
+_BEARER_TOKEN = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._\-]{12,}")
+_API_KEY_LIKE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_\-]{12,})")
+
+
+def has_kanban_db() -> bool:
+    return kb is not None and kbc is not None
+
+
+def hermes_data_dir() -> Path:
+    """Persistent plugin data directory under the active Hermes root."""
+    home = os.environ.get("HERMES_HOME", "").strip()
+    if home:
+        base = Path(home)
+    else:
+        try:
+            from hermes_constants import get_default_hermes_root
+
+            base = Path(get_default_hermes_root())
+        except Exception:
+            base = Path.home() / ".hermes"
+    return base / "plugin-data" / "superpowers"
+
+
+def load_config() -> dict[str, Any]:
+    try:
+        from hermes_cli.config import load_config as _load
+
+        data = _load()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(cfg: dict[str, Any]) -> None:
+    from hermes_cli.config import save_config as _save
+
+    _save(cfg)
+
+
+def hook_budget(raw_config: dict[str, Any] | None = None) -> float:
+    """Seconds Hermes allows a bounded hook (``plugins.hook_callback_timeout``, default 30)."""
+    cfg = load_config() if raw_config is None else raw_config
+    plugins = cfg.get("plugins") if isinstance(cfg, dict) else None
+    try:
+        raw = plugins.get("hook_callback_timeout") if isinstance(plugins, dict) else None
+        value = float(raw) if raw is not None else 30.0
+    except (TypeError, ValueError):
+        value = 30.0
+    return min(600.0, max(0.1, value)) if value > 0 else 30.0
+
+
+def effective_hook_timeout(
+    configured_timeout_s: float,
+    *,
+    in_hook: bool,
+    raw_config: dict[str, Any] | None = None,
+) -> float:
+    """Return bounded timeout: clamped to ``<= 0.35 * hook_budget`` inside hooks."""
+    timeout = max(0.05, float(configured_timeout_s))
+    if not in_hook:
+        return timeout
+    return round(min(timeout, 0.35 * hook_budget(raw_config)), 4)
+
+
+def redact_text(text: str) -> str:
+    """Scrub credentials/secrets before any remote LLM egress."""
+    cleaned = str(text or "")
+    if redact_for_egress is not None:
+        try:
+            cleaned = str(redact_for_egress(cleaned))
+        except Exception:
+            pass
+    cleaned = _URL_CREDS.sub(r"\1***@", cleaned)
+    cleaned = _BEARER_TOKEN.sub(r"\1***", cleaned)
+    cleaned = _API_KEY_LIKE.sub("***", cleaned)
+    return cleaned
+
+
+def profile_exists(name: str) -> bool:
+    if not name or not str(name).strip():
+        return False
+    try:
+        from hermes_cli.profiles import profile_exists as _exists
+
+        return bool(_exists(name))
+    except Exception:
+        return False
+
+
+def current_profile() -> str:
+    env_profile = os.environ.get("HERMES_PROFILE", "").strip()
+    if env_profile:
+        return env_profile
+    try:
+        from hermes_cli.profiles import current_profile_name
+
+        return str(current_profile_name("default") or "default")
+    except Exception:
+        return "default"
+
+
+def hermes_version() -> str:
+    try:
+        from hermes_cli import __version__
+
+        return str(__version__)
+    except Exception:
+        return "unknown"
+
+
+@contextlib.contextmanager
+def connect_board(board: str | None = None):
+    """Open a board-scoped SQLite connection through Hermes's Kanban connector."""
+    if not has_kanban_db():
+        raise RuntimeError(f"Hermes Kanban DB unavailable: {ERROR}")
+    with contextlib.ExitStack() as stack:
+        if board and hasattr(kb, "scoped_current_board"):
+            stack.enter_context(kb.scoped_current_board(board))
+        conn = stack.enter_context(kbc.connect_closing())
+        yield conn
+
+
+def _split_workspace(workspace: str | None) -> tuple[Optional[str], Optional[str]]:
+    if not workspace:
+        return None, None
+    ws = str(workspace).strip()
+    if ws.startswith("dir:"):
+        return "dir", ws[4:]
+    if ws in {"scratch", "worktree"}:
+        return ws, None
+    return "dir", ws
+
+
+def create_card(
+    conn: Any,
+    *,
+    title: str,
+    body: str,
+    assignee: str | None = None,
+    workspace: str | None = None,
+    parents: Iterable[str] = (),
+    created_by: str = "user",
+    initial_status: str = "running",
+    block_kind: str | None = None,
+    block_reason: str | None = None,
+    model_override: str | None = None,
+    provider_override: str | None = None,
+    board: str | None = None,
+) -> str:
+    ws_kind, ws_path = _split_workspace(workspace)
+    kwargs: dict[str, Any] = {
+        "title": title,
+        "body": body,
+        "assignee": assignee,
+        "created_by": created_by,
+        "workspace_kind": ws_kind,
+        "workspace_path": ws_path,
+        "parents": list(parents or ()),
+        "initial_status": initial_status,
+        "model_override": model_override,
+        "provider_override": provider_override,
+    }
+    if board is not None:
+        kwargs["board"] = board
+    task_id = kb.create_task(conn, **kwargs)
+    if initial_status == "blocked" and (block_kind or block_reason):
+        kb.block_task(conn, task_id, reason=block_reason or "", kind=block_kind or "needs_input")
+    return str(task_id)
+
+
+def update_card(
+    conn: Any,
+    task_id: str,
+    *,
+    title: str | None = None,
+    body: str | None = None,
+    summary: str | None = None,
+) -> bool:
+    if hasattr(kb, "edit_task"):
+        return bool(kb.edit_task(conn, task_id, title=title, body=body, summary=summary))
+    return bool(kb.update_task(conn, task_id, title=title, body=body, summary=summary))
+
+
+def complete_card(conn: Any, task_id: str, *, summary: str = "") -> bool:
+    return bool(kb.complete_task(conn, task_id, summary=summary))
+
+
+def block_card(conn: Any, task_id: str, *, reason: str, kind: str = "needs_input") -> bool:
+    return bool(kb.block_task(conn, task_id, reason=reason, kind=kind))
+
+
+def add_comment(
+    conn: Any,
+    task_id: str,
+    *,
+    author: str,
+    body: str,
+    ctx: Any = None,
+    prefer_public_tool: bool = False,
+) -> bool:
+    """Add a comment, preferring Hermes's public ``kanban_comment`` tool when appropriate."""
+    if prefer_public_tool and ctx is not None:
+        dispatch = getattr(ctx, "dispatch_tool", None)
+        if callable(dispatch):
+            try:
+                raw = dispatch("kanban_comment", {"task_id": task_id, "body": body})
+                parsed = json.loads(raw or "{}") if isinstance(raw, str) else {}
+                if not (isinstance(parsed, dict) and parsed.get("error")):
+                    return True
+            except Exception as exc:
+                logger.warning("superpowers: public kanban_comment fallback triggered: %s", exc)
+    kb.add_comment(conn, task_id, author, body)
+    return True
+
+
+def get_task(conn: Any, task_id: str) -> Any:
+    return kb.get_task(conn, task_id)
+
+
+def list_tasks(conn: Any, *, status: str | None = None, include_archived: bool = False) -> list[Any]:
+    return list(kb.list_tasks(conn, status=status, include_archived=include_archived))
+
+
+def list_comments(conn: Any, task_id: str) -> list[Any]:
+    return list(kb.list_comments(conn, task_id))
+
+
+def list_events(conn: Any, task_id: str) -> list[Any]:
+    return list(kb.list_events(conn, task_id))
+
+
+def parent_ids(conn: Any, task_id: str) -> list[str]:
+    return list(kb.parent_ids(conn, task_id))
+
+
+def set_model_override(
+    conn: Any,
+    task_id: str,
+    model: str | None,
+    provider: str | None = None,
+) -> bool:
+    return bool(kb.set_model_override(conn, task_id, model, provider=provider))
+
+
+def link_tasks(conn: Any, parent_id: str, child_id: str) -> None:
+    kb.link_tasks(conn, parent_id, child_id)

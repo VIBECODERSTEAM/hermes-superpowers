@@ -1,0 +1,105 @@
+import ast
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_no_other_module_imports_hermes_internals():
+    forbidden = ("hermes_cli", "agent")
+    violations: list[str] = []
+    for py_file in sorted(ROOT.glob("*.py")):
+        if py_file.name == "_hermes.py":
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] in forbidden:
+                        violations.append(f"{py_file.name}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.split(".")[0] in forbidden:
+                    violations.append(f"{py_file.name}: from {node.module} import ...")
+    assert violations == [], f"Private Hermes imports outside _hermes.py: {violations}"
+
+
+def test_config_merges_and_validates_configurable_timeout():
+    import config
+
+    default_cfg = config.load_superpowers_config({})
+    assert default_cfg["mom_advice_timeout_s"] == 15.0
+    assert default_cfg["worker_review_failures_before_mom"] == 2
+    assert default_cfg["mom_failures_after_advice_before_human"] == 2
+
+    custom = config.load_superpowers_config(
+        {
+            "superpowers": {
+                "mom_advice_timeout_s": 25.0,
+                "worker_review_failures_before_mom": 3,
+                "mom_advice_on_first_review_failure": False,
+            }
+        }
+    )
+    assert custom["mom_advice_timeout_s"] == 25.0
+    assert custom["worker_review_failures_before_mom"] == 3
+    assert custom["mom_advice_on_first_review_failure"] is False
+
+    invalid = config.load_superpowers_config(
+        {
+            "superpowers": {
+                "mom_advice_timeout_s": -5,
+                "worker_review_failures_before_mom": True,
+                "mom_failures_after_advice_before_human": "bad",
+            }
+        }
+    )
+    assert invalid["mom_advice_timeout_s"] == 15.0
+    assert invalid["worker_review_failures_before_mom"] == 2
+    assert invalid["mom_failures_after_advice_before_human"] == 2
+
+
+def test_effective_hook_timeout_clamps_to_hook_budget():
+    import _hermes
+
+    raw_cfg = {"plugins": {"hook_callback_timeout": 30.0}}
+    assert _hermes.effective_hook_timeout(20.0, in_hook=True, raw_config=raw_cfg) == 10.5
+    assert _hermes.effective_hook_timeout(20.0, in_hook=False, raw_config=raw_cfg) == 20.0
+    assert _hermes.effective_hook_timeout(6.0, in_hook=True, raw_config=raw_cfg) == 6.0
+
+
+def test_read_calling_mom_routes_prefers_mom_block_over_legacy_top_level():
+    import config
+
+    routes = config.read_calling_mom_routes(
+        {
+            "calling_mom": {
+                "provider": "legacy-prov",
+                "model": "legacy-model",
+                "mom": {"provider": "openrouter", "model": "deepseek/v4-flash"},
+                "review": {"marker": "[review]", "reviewer": "sec-reviewer"},
+                "advisor": {"enabled": True, "boards": ["coding"]},
+            }
+        }
+    )
+    assert routes["mom_provider"] == "openrouter"
+    assert routes["mom_model"] == "deepseek/v4-flash"
+    assert routes["reviewer_profile"] == "sec-reviewer"
+    assert routes["review_marker"] == "[review]"
+    assert routes["human_marker"] == "[human]"
+    assert routes["local_only_marker"] == "[local-only]"
+    assert routes["advisor_enabled"] is True
+    assert routes["advisor_boards"] == ["coding"]
+
+    legacy = config.read_calling_mom_routes(
+        {"calling_mom": {"provider": "openrouter", "model": "legacy/model"}}
+    )
+    assert legacy["mom_provider"] == "openrouter"
+    assert legacy["mom_model"] == "legacy/model"
+
+
+def test_redact_text_scrubs_url_credentials_even_without_hermes_redact():
+    import _hermes
+
+    raw = "Connect to https://alice:supersecret@db.example.com/app and Bearer sk-abc1234567890xyz"
+    cleaned = _hermes.redact_text(raw)
+    assert "supersecret" not in cleaned
+    assert "https://alice:***@db.example.com/app" in cleaned
