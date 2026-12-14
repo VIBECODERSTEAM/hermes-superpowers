@@ -1,0 +1,329 @@
+import importlib
+import threading
+import time
+from types import SimpleNamespace
+
+
+def _create_impl_card(env, title="[plan:demo] [Task 1/2] Build auth [review]", body="Build auth\nverify: pytest"):
+    conn = env.db.connection("default")
+    tid = env.db.create_task(
+        conn,
+        title=title,
+        body=body,
+        assignee="coder",
+        created_by="user",
+        workspace_kind="dir",
+        workspace_path="/tmp/wt",
+    )
+    return conn, tid
+
+
+def test_first_failed_review_posts_mom_advice_without_takeover_or_olymp(fake_hermes_env, mock_ctx):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Missing edge case for empty token")
+
+    result = escalation.process_card_escalation(mock_ctx, conn, tid, board="default", in_hook=True)
+    assert result["action"] == "mom_advice_posted"
+    assert len(mock_ctx.llm.calls) == 1
+    call = mock_ctx.llm.calls[0]
+    assert call["provider"] == "openrouter"
+    assert call["model"] == "deepseek/deepseek-v4.1-flash"
+    # Must NEVER include calling-mom's Olymp _GATE escalation prompt
+    sys_prompt = call["messages"][0]["content"]
+    assert "ESCALATE:" not in sys_prompt
+    assert "olymp" not in sys_prompt.lower()
+
+    # Worker keeps execution (no model_override takeover)
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override is None
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    assert any("[superpowers/mom-advice:rev-" in c.body for c in comments)
+
+
+def test_restart_safe_dedupe_prevents_duplicate_mom_calls_across_ticks_claims_and_reloads(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import escalation
+    import state
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Test assertion missing")
+
+    escalation.on_dispatch_tick(mock_ctx, board="default")
+    assert len(mock_ctx.llm.calls) == 1
+
+    # Simulate gateway/worker restart by reloading both modules
+    importlib.reload(state)
+    escalation = importlib.reload(escalation)
+
+    escalation.on_task_claimed(mock_ctx, task_id=tid, board="default")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    assert escalation.on_pre_tool(mock_ctx, tool_name="kanban_show", args={}) is None
+    assert len(mock_ctx.llm.calls) == 1
+
+    # Also skip calling Mom if calling-mom already posted post-rejection advice
+    conn2, tid2 = _create_impl_card(fake_hermes_env, title="[plan:demo] [Task 2/2] Other [review]")
+    fake_hermes_env.db.request_changes(conn2, tid2, reason="Wrong return type")
+    fake_hermes_env.db.add_comment(
+        conn2, tid2, "coder", "[error/same_error] run 2 · deepseek/deepseek-v4.1-flash (openrouter): fix type"
+    )
+    res2 = escalation.process_card_escalation(mock_ctx, conn2, tid2, board="default", in_hook=True)
+    assert res2["action"] == "skipped_calling_mom_advised"
+    assert len(mock_ctx.llm.calls) == 1
+
+
+def test_worker_pre_tool_waits_for_pending_mom_advice_and_releases_when_advice_arrives(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import escalation
+    import state
+
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 3.0
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Null check missing")
+    events = fake_hermes_env.db.list_events(conn, tid)
+    rev_id = [e.id for e in events if e.kind == "changes_requested"][-1]
+    key = state.advisory_key("default", tid, rev_id)
+
+    # Simulate an already-in-flight Mom consultation started by dispatcher tick
+    outcome, _ = state.claim_advisory(key, timeout_s=3.0)
+    assert outcome == "claimed"
+
+    def _finish_soon():
+        time.sleep(0.15)
+        fake_hermes_env.db.add_comment(
+            conn, tid, "superpowers", f"[superpowers/mom-advice:rev-{rev_id}]\nAdd null check."
+        )
+        state.finish_advisory(key, "completed", note="advice posted")
+
+    worker = threading.Thread(target=_finish_soon, daemon=True)
+    worker.start()
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    t0 = time.monotonic()
+    verdict = escalation.on_pre_tool(mock_ctx, tool_name="patch", args={"path": "auth.py"})
+    elapsed = time.monotonic() - t0
+    worker.join(timeout=2.0)
+
+    assert verdict is None
+    assert elapsed >= 0.12
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    assert any(f"[superpowers/mom-advice:rev-{rev_id}]" in c.body for c in comments)
+
+
+def test_worker_pre_tool_blocks_for_retry_when_hook_slice_ends_before_deadline_and_fails_open_on_timeout(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import escalation
+    import state
+
+    # Case A: overall timeout (10s) > hook slice (0.35 * 0.4s = 0.14s) -> returns non-destructive wait block
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 10.0
+    fake_hermes_env.config["plugins"]["hook_callback_timeout"] = 0.4
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Fix race")
+    rev_id = [e.id for e in fake_hermes_env.db.list_events(conn, tid) if e.kind == "changes_requested"][-1]
+    key = state.advisory_key("default", tid, rev_id)
+    state.claim_advisory(key, timeout_s=10.0)
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    verdict = escalation.on_pre_tool(mock_ctx, tool_name="patch", args={"path": "x.py"})
+    assert isinstance(verdict, dict)
+    assert verdict["action"] == "block"
+    assert "Waiting for Mom" in verdict["message"]
+
+    # Case B: definitive timeout expires -> marks timed_out and fails open immediately
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 0.12
+    fake_hermes_env.config["plugins"]["hook_callback_timeout"] = 30.0
+    conn2, tid2 = _create_impl_card(fake_hermes_env, title="[plan:demo] [Task 2/2] Slow Mom [review]")
+    fake_hermes_env.db.request_changes(conn2, tid2, reason="Slow endpoint test")
+
+    def _hang(**kwargs):
+        time.sleep(5.0)
+        return SimpleNamespace(text="late", model="m", usage=SimpleNamespace(input_tokens=1, output_tokens=1, cost_usd=0.0))
+
+    mock_ctx.llm.handler = _hang
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid2)
+
+    t0 = time.monotonic()
+    verdict2 = escalation.on_pre_tool(mock_ctx, tool_name="kanban_show", args={})
+    elapsed = time.monotonic() - t0
+    assert verdict2 is None  # fail open!
+    assert elapsed < 1.0
+    rev2 = [e.id for e in fake_hermes_env.db.list_events(conn2, tid2) if e.kind == "changes_requested"][-1]
+    rec2 = state.get_advisory(state.advisory_key("default", tid2, rev2))
+    assert rec2["status"] == "timed_out"
+
+
+def test_second_failed_review_pins_mom_model_on_same_card(fake_hermes_env, mock_ctx):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Attempt 1 bug")
+    escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert fake_hermes_env.db.get_task(conn, tid).model_override is None
+
+    fake_hermes_env.db.request_changes(conn, tid, reason="Attempt 2 still buggy")
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res["action"] == "escalated_to_mom"
+
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "deepseek/deepseek-v4.1-flash"
+    assert task.provider_override == "openrouter"
+    assert len(fake_hermes_env.db.list_tasks(conn)) == 1  # single card, zero duplicates
+    assert any("[superpowers/review-escalation:" in c.body for c in fake_hermes_env.db.list_comments(conn, tid))
+
+
+def test_existing_model_override_is_never_overwritten(fake_hermes_env, mock_ctx):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:demo] [Task 1/1] Critical [crit] [review]")
+    fake_hermes_env.db.set_model_override(conn, tid, "custom/override-model", provider="anthropic")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Reject 1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Reject 2")
+
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res["action"] != "escalated_to_mom"
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "custom/override-model"
+    assert task.provider_override == "anthropic"
+
+
+def test_mom_first_review_failure_does_not_auto_block_and_nudges_native_second_opinion(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="W1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="W2")
+    escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+
+    # Mom fails first review -> MUST NOT auto-block!
+    fake_hermes_env.db.request_changes(conn, tid, reason="Mom attempt 1 gap")
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res["action"] == "awaiting_native_advisory"
+    assert fake_hermes_env.db.get_task(conn, tid).status == "ready"
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    patched = escalation.on_tool_result(mock_ctx, tool_name="kanban_show", args={}, result='{"id": "t_0001"}', status="ok")
+    assert patched is not None
+    assert "second_opinion" in patched
+
+
+def test_mom_blocks_for_human_only_after_advisory_escalation_and_cap(fake_hermes_env, mock_ctx):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="W1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="W2")
+    escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+
+    # Mom fails 2 reviews WITHOUT native advisory yet -> still waits for advisory!
+    fake_hermes_env.db.request_changes(conn, tid, reason="M1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="M2")
+    res_before = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res_before["action"] == "awaiting_native_advisory"
+    assert fake_hermes_env.db.get_task(conn, tid).status == "ready"
+
+    # Now calling-mom's native second_opinion / Olymp advisory comment lands
+    fake_hermes_env.db.add_comment(
+        conn, tid, "coder", "[architecture/second_opinion] run 4 · claude-opus-5 (anthropic, olymp): use transactional lock"
+    )
+    res_after = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res_after["action"] == "blocked_for_human"
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.status == "blocked"
+    assert task.block_kind == "needs_input"
+
+
+def test_routine_human_comments_do_not_reset_but_explicit_human_resume_resets_counters_preserving_history(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="Reject 1")
+    # Automated comments AND routine human questions/comments MUST NOT reset active_rejections
+    fake_hermes_env.db.add_comment(conn, tid, "advisor", "bot note")
+    fake_hermes_env.db.add_comment(conn, tid, "calling-mom", "[stalled] check")
+    fake_hermes_env.db.add_comment(conn, tid, "user", "Quick question: did we check Safari?")
+
+    info = escalation.analyze_card_reviews(
+        fake_hermes_env.db.get_task(conn, tid),
+        fake_hermes_env.db.list_comments(conn, tid),
+        fake_hermes_env.db.list_events(conn, tid),
+        mom_model="deepseek/deepseek-v4.1-flash",
+        reviewer_profile="reviewer",
+    )
+    assert info["active_rejections"] == 1
+
+    # Explicit human resume/retry intervention (manual unblock OR /retry directive) resets counters while keeping history
+    fake_hermes_env.db.block_task(conn, tid, reason="paused for human", kind="needs_input")
+    fake_hermes_env.db.unblock_task(conn, tid)
+
+    info_after_unblock = escalation.analyze_card_reviews(
+        fake_hermes_env.db.get_task(conn, tid),
+        fake_hermes_env.db.list_comments(conn, tid),
+        fake_hermes_env.db.list_events(conn, tid),
+        mom_model="deepseek/deepseek-v4.1-flash",
+        reviewer_profile="reviewer",
+    )
+    assert info_after_unblock["active_rejections"] == 0
+    assert len(fake_hermes_env.db.list_comments(conn, tid)) >= 4  # full history preserved!
+
+    # Also verify explicit human /retry comment resets after another rejection
+    fake_hermes_env.db.request_changes(conn, tid, reason="Reject 2")
+    fake_hermes_env.db.add_comment(conn, tid, "user", "/retry Please use the v2 schema now.")
+    info_after_retry_cmd = escalation.analyze_card_reviews(
+        fake_hermes_env.db.get_task(conn, tid),
+        fake_hermes_env.db.list_comments(conn, tid),
+        fake_hermes_env.db.list_events(conn, tid),
+        mom_model="deepseek/deepseek-v4.1-flash",
+        reviewer_profile="reviewer",
+    )
+    assert info_after_retry_cmd["active_rejections"] == 0
+
+
+def test_human_and_local_only_cards_are_never_escalated_and_decision_card_stays_held(fake_hermes_env, mock_ctx):
+    import escalation
+
+    conn = fake_hermes_env.db.connection("default")
+    final_id = fake_hermes_env.db.create_task(
+        conn, title="[plan:p1] [Final Review] Review [crit] [review]", body="Review", assignee="coder"
+    )
+    dec_id = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:p1] [Decision] [human] [local-only] Implementation & Review Complete",
+        body="Choose branch action",
+        assignee=None,
+        parents=[final_id],
+        initial_status="blocked",
+    )
+    fake_hermes_env.db.block_task(conn, dec_id, reason="waiting", kind="needs_input")
+
+    # Complete Final Review -> enforce_human_decision_cards keeps Decision blocked with clear ready notice
+    fake_hermes_env.db.complete_task(conn, final_id, summary="all clean")
+    held = escalation.enforce_human_decision_cards(conn, board="default")
+    assert dec_id in held
+    dec = fake_hermes_env.db.get_task(conn, dec_id)
+    assert dec.status == "blocked"
+    assert dec.block_kind == "needs_input"
+    assert any("ready for your final branch decision" in c.body.lower() for c in fake_hermes_env.db.list_comments(conn, dec_id))
+
+    # Protected card never triggers LLM advice or model override
+    res = escalation.process_card_escalation(mock_ctx, conn, dec_id, board="default")
+    assert res["action"] == "skipped_protected"
+    assert mock_ctx.llm.calls == []

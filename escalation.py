@@ -1,0 +1,670 @@
+"""Non-intrusive single-card review-failure escalation extending Calling Mom.
+
+Preserves 100% of Calling Mom's existing in-run advisory, pre-flight HOLD,
+verify:, and Olymp mechanisms untouched. Extends only repeated code-review
+rejections (``changes_requested``):
+
+1. After 1st failed review (``active_rejections == 1``): Mom provides a
+   Mom-only second-opinion comment on the same card (no execution takeover,
+   no Olymp escalation), deduplicated persistently via ``state.py`` and gated
+   in ``pre_tool_call`` so Attempt 2 waits until advice arrives or the
+   configurable timeout definitively expires.
+2. After 2nd failed review (``active_rejections == 2``): pins ``model_override``
+   / ``provider_override`` to Mom on the same card without overwriting any
+   pre-existing override.
+3. Subsequent failures under Mom: nudges Mom to consult Calling Mom's native
+   ``second_opinion`` tool (which runs Calling Mom's untouched ``_GATE`` /
+   Olymp advisory rules) before ever parking the card for human guidance.
+4. Explicit human resume/retry reset: resets active failure counters ONLY on
+   explicit human resume/retry interventions (manual human ``unblocked`` event
+   or explicit human retry directive comment), never on routine questions or
+   automated comments, while preserving 100% of card history.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import time
+from typing import Any
+
+import _hermes
+import config
+import state
+
+logger = logging.getLogger(__name__)
+
+_BOT_AUTHORS = {"superpowers", "advisor", "escalation", "calling-mom"}
+_CALLING_MOM_ADVICE_RE = re.compile(r"^\[[a-z_]+/[a-z_]+\]\s+run\s+", re.I)
+_CALLING_MOM_OWN_PREFIXES = (
+    "[advisor unavailable]",
+    "[pre-flight] hold:",
+    "[mom answered]",
+    "[olymp answered]",
+    "[for you]",
+    "[quota]",
+    "[stalled]",
+    "[guarded]",
+)
+_EXPLICIT_HUMAN_RETRY_RE = re.compile(
+    r"(?im)^\s*(?:/retry\b|/reset-retries\b|\[retry\]|\[reset\]|\[you via calling-mom\])"
+)
+_MOM_FIRST_REVIEW_SYSTEM = (
+    "You are Mom, a senior engineering advisor helping a worker agent address its first code "
+    "review rejection on a Kanban card. Do NOT take over the task and do NOT suggest delegating "
+    "to another model. In at most 120 words, explain the root cause of the reviewer's findings "
+    "and give 1-3 concrete, minimal fixes the worker should make and test before requesting review again."
+)
+
+_nudged_runs: set[tuple[str, str]] = set()
+
+
+def _is_protected_card(task: Any, routes: dict[str, Any]) -> bool:
+    text = f"{getattr(task, 'title', '') or ''}\n{getattr(task, 'body', '') or ''}".lower()
+    human_m = (routes.get("human_marker") or "[human]").lower()
+    local_m = (routes.get("local_only_marker") or "[local-only]").lower()
+    return (bool(human_m) and human_m in text) or (bool(local_m) and local_m in text)
+
+
+def _is_bot_comment(comment: Any, *, assignee: str | None, reviewer_profile: str) -> bool:
+    author = (getattr(comment, "author", "") or "").strip().lower()
+    body = (getattr(comment, "body", "") or "").lstrip()
+    body_l = body.lower()
+    if body_l.startswith("[you via calling-mom]"):
+        return False
+    if author in _BOT_AUTHORS:
+        return True
+    if assignee and author == assignee.strip().lower():
+        return True
+    if reviewer_profile and author == reviewer_profile.strip().lower():
+        return True
+    if body_l.startswith("[superpowers/") or body_l.startswith(_CALLING_MOM_OWN_PREFIXES):
+        return True
+    if _CALLING_MOM_ADVICE_RE.match(body):
+        return True
+    return False
+
+
+def _is_calling_mom_advice(comment: Any) -> bool:
+    body = (getattr(comment, "body", "") or "").lstrip()
+    body_l = body.lower()
+    author = (getattr(comment, "author", "") or "").strip().lower()
+    if body_l.startswith("[superpowers/"):
+        return False
+    return bool(
+        _CALLING_MOM_ADVICE_RE.match(body)
+        or body_l.startswith(("[mom answered]", "[olymp answered]"))
+        or author == "advisor"
+    )
+
+
+def _is_automated_unblock(events: list[Any], idx: int, comments: list[Any]) -> bool:
+    """Detect calling-mom automated unblocks (paired with model_override_set or [mom answered])."""
+    ev = events[idx]
+    if idx > 0 and events[idx - 1].kind == "model_override_set":
+        if abs(int(ev.created_at) - int(events[idx - 1].created_at)) <= 5:
+            return True
+    for c in comments:
+        body_l = (getattr(c, "body", "") or "").lstrip().lower()
+        if body_l.startswith(("[mom answered]", "[olymp answered]")):
+            if 0 <= int(ev.created_at) - int(c.created_at) <= 5:
+                return True
+    return False
+
+
+def analyze_card_reviews(
+    task: Any,
+    comments: list[Any],
+    events: list[Any],
+    *,
+    mom_model: str,
+    reviewer_profile: str,
+) -> dict[str, Any]:
+    """Compute active rejection counts, Mom pin state, advisory presence, and explicit human resets."""
+    assignee = getattr(task, "assignee", None)
+    reset_ts = 0
+    reset_event_id = 0
+
+    # 1. Explicit manual human unblock events
+    for idx, ev in enumerate(events):
+        if ev.kind == "unblocked" and not _is_automated_unblock(events, idx, comments):
+            if int(ev.created_at) >= reset_ts:
+                reset_ts = int(ev.created_at)
+                reset_event_id = max(reset_event_id, int(ev.id))
+
+    # 2. Explicit human retry/resume directive comments (NEVER routine questions/comments)
+    for c in comments:
+        if _is_bot_comment(c, assignee=assignee, reviewer_profile=reviewer_profile):
+            continue
+        if _EXPLICIT_HUMAN_RETRY_RE.search(getattr(c, "body", "") or ""):
+            if int(c.created_at) >= reset_ts:
+                reset_ts = int(c.created_at)
+
+    # Active changes_requested events strictly after explicit human reset
+    active_rejects = [
+        ev for ev in events
+        if ev.kind == "changes_requested"
+        and int(ev.id) > reset_event_id
+        and int(ev.created_at) > reset_ts
+    ]
+    latest_rev = active_rejects[-1] if active_rejects else None
+    latest_rev_id = int(latest_rev.id) if latest_rev is not None else None
+    latest_rev_ts = int(latest_rev.created_at) if latest_rev is not None else 0
+
+    # Locate when Mom model override was pinned (either by superpowers or calling-mom)
+    mom_pin_event_id = 0
+    mom_pin_ts = 0
+    if mom_model and getattr(task, "model_override", None) == mom_model:
+        pin_events = [
+            ev for ev in events
+            if ev.kind == "model_override_set"
+            and (ev.payload or {}).get("model") == mom_model
+        ]
+        if pin_events:
+            mom_pin_event_id = int(pin_events[-1].id)
+            mom_pin_ts = int(pin_events[-1].created_at)
+
+    mom_rejects = []
+    if mom_model and getattr(task, "model_override", None) == mom_model:
+        floor_id = max(reset_event_id, mom_pin_event_id)
+        floor_ts = max(reset_ts, mom_pin_ts)
+        mom_rejects = [
+            ev for ev in active_rejects
+            if int(ev.id) > floor_id and int(ev.created_at) >= floor_ts
+        ]
+
+    sp_marker = f"[superpowers/mom-advice:rev-{latest_rev_id}]" if latest_rev_id is not None else ""
+    sp_timeout_marker = f"[superpowers/mom-advice-timeout:rev-{latest_rev_id}]" if latest_rev_id is not None else ""
+    has_sp_advice = bool(
+        latest_rev_id is not None
+        and any(sp_marker in (c.body or "") or sp_timeout_marker in (c.body or "") for c in comments)
+    )
+    has_cm_advice_since_latest = bool(
+        latest_rev_id is not None
+        and any(_is_calling_mom_advice(c) and int(c.created_at) >= latest_rev_ts for c in comments)
+    )
+
+    # Post-Mom native advisory check (e.g. calling-mom second_opinion / Olymp / advisor after Mom took over)
+    post_mom_floor_ts = max(reset_ts, mom_pin_ts)
+    has_post_mom_advisory = bool(
+        mom_model
+        and getattr(task, "model_override", None) == mom_model
+        and any(_is_calling_mom_advice(c) and int(c.created_at) >= post_mom_floor_ts for c in comments)
+    )
+
+    return {
+        "reset_after_ts": reset_ts,
+        "reset_after_event_id": reset_event_id,
+        "active_rejections": len(active_rejects),
+        "latest_rejection_event_id": latest_rev_id,
+        "latest_rejection_ts": latest_rev_ts,
+        "mom_pinned_at_event_id": mom_pin_event_id,
+        "mom_rejections": len(mom_rejects),
+        "has_superpowers_advice_for_latest": has_sp_advice,
+        "has_calling_mom_advice_since_latest": has_cm_advice_since_latest,
+        "has_post_mom_advisory": has_post_mom_advisory,
+    }
+
+
+def _build_first_review_messages(task: Any, comments: list[Any]) -> list[dict[str, str]]:
+    recent = comments[-6:]
+    comment_text = "\n".join(
+        f"- [{c.author}] {(c.body or '')[:500]}" for c in recent
+    )
+    raw_user = (
+        f"Card: {getattr(task, 'title', '')}\n"
+        f"{(getattr(task, 'body', '') or '')[:1600]}\n\n"
+        f"Recent card comments & reviewer findings:\n{comment_text}"
+    )
+    redacted = _hermes.redact_text(raw_user)
+    return [
+        {"role": "system", "content": _MOM_FIRST_REVIEW_SYSTEM},
+        {"role": "user", "content": redacted},
+    ]
+
+
+def _run_mom_advisory_bg(
+    ctx: Any,
+    *,
+    board: str | None,
+    task_id: str,
+    rev_id: int,
+    key: str,
+    messages: list[dict[str, str]],
+    mom_provider: str,
+    mom_model: str,
+    timeout_s: float,
+    max_tokens: int,
+    done_event: threading.Event,
+) -> None:
+    """Execute one Mom-only LLM call in a daemon thread and persist result to card & state.py."""
+    try:
+        llm = getattr(ctx, "llm", None)
+        if llm is None or not hasattr(llm, "complete"):
+            state.finish_advisory(key, "failed", note="ctx.llm unavailable")
+            return
+        res = llm.complete(
+            messages,
+            provider=mom_provider,
+            model=mom_model,
+            max_tokens=max_tokens,
+            timeout=timeout_s,
+            purpose="superpowers-review-advice",
+        )
+        text = (getattr(res, "text", None) or "").strip()
+        if not text:
+            state.finish_advisory(key, "failed", note="empty reply")
+            return
+        current = state.get_advisory(key)
+        if current and current.get("status") == "timed_out":
+            return
+        with _hermes.connect_board(board) as conn:
+            marker = f"[superpowers/mom-advice:rev-{rev_id}]"
+            existing = _hermes.list_comments(conn, task_id)
+            if not any(marker in (c.body or "") for c in existing):
+                _hermes.add_comment(
+                    conn,
+                    task_id,
+                    author="superpowers",
+                    body=(
+                        f"{marker} Mom second opinion after failed review #1 "
+                        f"({mom_provider}/{mom_model}, worker retains execution):\n{text}"
+                    ),
+                )
+        state.finish_advisory(key, "completed", note="advice posted")
+    except Exception as exc:
+        logger.warning("superpowers: Mom first-review advice failed for %s: %s", task_id, exc)
+        state.finish_advisory(key, "failed", note=f"{type(exc).__name__}: {str(exc)[:160]}")
+    finally:
+        done_event.set()
+
+
+def request_mom_first_review_advice(
+    ctx: Any,
+    task: Any,
+    comments: list[Any],
+    *,
+    board: str | None,
+    rev_id: int,
+    mom_provider: str,
+    mom_model: str,
+    timeout_s: float,
+    wait_s: float,
+    max_tokens: int,
+) -> str:
+    """Start (or attach to) a persistent, deduplicated Mom-only consultation.
+
+    Returns one of: ``"mom_advice_posted"``, ``"mom_advice_pending"``,
+    ``"mom_advice_timed_out"``, ``"mom_advice_failed"``, ``"already_done"``.
+    """
+    key = state.advisory_key(board, task.id, rev_id)
+    outcome, rec = state.claim_advisory(key, timeout_s=timeout_s)
+    if outcome == "already_done":
+        return "already_done"
+    if outcome == "timed_out":
+        return "mom_advice_timed_out"
+    if outcome == "in_flight":
+        return "mom_advice_pending"
+
+    messages = _build_first_review_messages(task, comments)
+    done_event = threading.Event()
+    t = threading.Thread(
+        target=_run_mom_advisory_bg,
+        kwargs={
+            "ctx": ctx,
+            "board": board,
+            "task_id": task.id,
+            "rev_id": rev_id,
+            "key": key,
+            "messages": messages,
+            "mom_provider": mom_provider,
+            "mom_model": mom_model,
+            "timeout_s": timeout_s,
+            "max_tokens": max_tokens,
+            "done_event": done_event,
+        },
+        name=f"superpowers-mom-{task.id}",
+        daemon=True,
+    )
+    t.start()
+    finished = done_event.wait(timeout=max(0.01, float(wait_s)))
+    latest = state.get_advisory(key) or rec
+    status = latest.get("status")
+    if finished and status == "completed":
+        return "mom_advice_posted"
+    if status == "timed_out" or time.time() >= float(latest.get("deadline_at") or 0.0):
+        state.finish_advisory(key, "timed_out", note="timeout reached")
+        return "mom_advice_timed_out"
+    if finished and status == "failed":
+        return "mom_advice_failed"
+    return "mom_advice_pending"
+
+
+def _board_advisor_active(routes: dict[str, Any], board: str | None) -> bool:
+    if not routes.get("advisor_enabled"):
+        return False
+    boards = routes.get("advisor_boards") or []
+    return "*" in boards or (board or "default") in boards
+
+
+def process_card_escalation(
+    ctx: Any,
+    conn: Any,
+    task_id: str,
+    *,
+    board: str | None = None,
+    in_hook: bool = True,
+) -> dict[str, Any]:
+    """Evaluate and apply Superpowers' review-failure escalation ladder for one card."""
+    task = _hermes.get_task(conn, task_id)
+    if task is None:
+        return {"action": "not_found"}
+
+    raw_cfg = _hermes.load_config()
+    sp_cfg = config.load_superpowers_config(raw_cfg)
+    routes = config.read_calling_mom_routes(raw_cfg)
+
+    if _is_protected_card(task, routes):
+        return {"action": "skipped_protected"}
+    if task.status in {"review", "done", "archived"}:
+        return {"action": "skipped_status", "status": task.status}
+
+    mom_model = routes["mom_model"]
+    mom_provider = routes["mom_provider"]
+    reviewer_profile = routes["reviewer_profile"]
+    comments = _hermes.list_comments(conn, task.id)
+    events = _hermes.list_events(conn, task.id)
+    info = analyze_card_reviews(
+        task, comments, events, mom_model=mom_model, reviewer_profile=reviewer_profile
+    )
+
+    active = info["active_rejections"]
+    rev_id = info["latest_rejection_event_id"]
+    if active == 0 or rev_id is None:
+        return {"action": "noop", "active_rejections": 0}
+
+    # Already pinned to a non-Mom override (e.g. custom user/calling-mom override) -> never overwrite
+    if task.model_override and mom_model and task.model_override != mom_model:
+        return {"action": "skipped_existing_override", "model_override": task.model_override}
+
+    # Stage 1: After 1st failed review -> Mom-only second_opinion (no takeover, no Olymp)
+    if (
+        not task.model_override
+        and active < sp_cfg["worker_review_failures_before_mom"]
+        and active >= 1
+    ):
+        if not sp_cfg["mom_advice_on_first_review_failure"] or not (mom_model and mom_provider):
+            return {"action": "skipped_mom_unconfigured"}
+        if info["has_superpowers_advice_for_latest"]:
+            return {"action": "already_advised"}
+        key = state.advisory_key(board, task.id, rev_id)
+        if info["has_calling_mom_advice_since_latest"]:
+            state.finish_advisory(key, "completed", note="calling_mom_advised")
+            return {"action": "skipped_calling_mom_advised"}
+
+        timeout_s = float(sp_cfg["mom_advice_timeout_s"])
+        wait_s = _hermes.effective_hook_timeout(timeout_s, in_hook=in_hook, raw_config=raw_cfg)
+        outcome = request_mom_first_review_advice(
+            ctx,
+            task,
+            comments,
+            board=board,
+            rev_id=rev_id,
+            mom_provider=mom_provider,
+            mom_model=mom_model,
+            timeout_s=timeout_s,
+            wait_s=wait_s,
+            max_tokens=int(sp_cfg["mom_advice_max_output_tokens"]),
+        )
+        if outcome == "mom_advice_timed_out":
+            _record_timeout_note_once(conn, task.id, rev_id, timeout_s)
+        return {"action": outcome, "rev_id": rev_id}
+
+    # Stage 2: After N failed reviews (default 2) on regular worker -> pin Mom model on same card
+    if not task.model_override and active >= sp_cfg["worker_review_failures_before_mom"]:
+        if not (mom_model and mom_provider):
+            return {"action": "skipped_mom_unconfigured"}
+        _hermes.set_model_override(conn, task.id, mom_model, provider=mom_provider)
+        marker = f"[superpowers/review-escalation:rev-{rev_id}]"
+        if not any(marker in (c.body or "") for c in comments):
+            _hermes.add_comment(
+                conn,
+                task.id,
+                author="superpowers",
+                body=(
+                    f"{marker} Card failed code review {active} times under the regular worker. "
+                    f"Escalated execution model to Mom ({mom_provider}/{mom_model}) on this same card. "
+                    "Read all prior reviewer findings and Mom advice before editing."
+                ),
+            )
+        return {"action": "escalated_to_mom", "model": mom_model, "provider": mom_provider}
+
+    # Stage 3: Card already running on Mom and failed review again
+    if mom_model and task.model_override == mom_model and info["mom_rejections"] >= 1:
+        advisor_possible = _board_advisor_active(routes, board)
+        if advisor_possible and not info["has_post_mom_advisory"]:
+            # Do NOT prematurely auto-block! Let Mom invoke calling-mom's native second_opinion / Olymp gate first.
+            return {"action": "awaiting_native_advisory", "mom_rejections": info["mom_rejections"]}
+        if info["mom_rejections"] >= sp_cfg["mom_failures_after_advice_before_human"]:
+            if task.status != "blocked":
+                _hermes.block_card(
+                    conn,
+                    task.id,
+                    reason=(
+                        f"Failed code review {info['mom_rejections']} times after Mom escalation and advisory guidance. "
+                        "Human guidance required (unblock or post /retry with instructions to reset counters)."
+                    ),
+                    kind="needs_input",
+                )
+            return {"action": "blocked_for_human", "mom_rejections": info["mom_rejections"]}
+        return {"action": "mom_retry_allowed", "mom_rejections": info["mom_rejections"]}
+
+    return {"action": "noop", "active_rejections": active}
+
+
+def _record_timeout_note_once(conn: Any, task_id: str, rev_id: int, timeout_s: float) -> None:
+    marker = f"[superpowers/mom-advice-timeout:rev-{rev_id}]"
+    existing = _hermes.list_comments(conn, task_id)
+    if not any(marker in (c.body or "") for c in existing):
+        _hermes.add_comment(
+            conn,
+            task_id,
+            author="superpowers",
+            body=(
+                f"{marker} Mom first-review advice timed out after {timeout_s:g}s; "
+                "failing open so the worker proceeds using the reviewer's findings."
+            ),
+        )
+
+
+def enforce_human_decision_cards(conn: Any, *, board: str | None = None) -> list[str]:
+    """Ensure [Decision] [human] [local-only] cards remain safely held in blocked (needs_input) once Final Review passes."""
+    held: list[str] = []
+    ready_marker = "[superpowers/decision-ready]"
+    for task in _hermes.list_tasks(conn):
+        title = task.title or ""
+        if "[Decision]" not in title or "[human]" not in title.lower():
+            continue
+        if task.status in {"done", "archived"}:
+            continue
+        parents = _hermes.parent_ids(conn, task.id)
+        if not parents:
+            continue
+        parents_done = all(
+            (p := _hermes.get_task(conn, pid)) is not None and p.status == "done"
+            for pid in parents
+        )
+        if parents_done:
+            if task.status != "blocked" or task.block_kind != "needs_input":
+                _hermes.block_card(
+                    conn,
+                    task.id,
+                    reason="Implementation and independent Final Whole-Branch Review are complete! Ready for your final branch decision.",
+                    kind="needs_input",
+                )
+            comments = _hermes.list_comments(conn, task.id)
+            if not any(ready_marker in (c.body or "") for c in comments):
+                _hermes.add_comment(
+                    conn,
+                    task.id,
+                    author="superpowers",
+                    body=(
+                        f"{ready_marker} All tasks and Final Whole-Branch Review passed. "
+                        "This plan is ready for your final branch decision in Hermes chat "
+                        "(1: Merge locally, 2: Push & PR, 3: Keep branch, 4: Discard)."
+                    ),
+                )
+            held.append(task.id)
+    return held
+
+
+def on_task_claimed(ctx: Any, task_id: str | None = None, board: str | None = None, **_: Any) -> None:
+    if not task_id or not _hermes.has_kanban_db():
+        return
+    try:
+        with _hermes.connect_board(board) as conn:
+            process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: on_task_claimed failed for %s: %s", task_id, exc)
+
+
+def on_dispatch_tick(ctx: Any, board: str | None = None, **_: Any) -> None:
+    if not _hermes.has_kanban_db():
+        return
+    try:
+        with _hermes.connect_board(board) as conn:
+            enforce_human_decision_cards(conn, board=board)
+            for task in _hermes.list_tasks(conn, status="ready"):
+                process_card_escalation(ctx, conn, task.id, board=board, in_hook=True)
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: on_dispatch_tick failed on %s: %s", board, exc)
+
+
+def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: Any) -> dict[str, str] | None:
+    """Synchronized Worker Attempt-2 gate: wait for Mom's 1st-failure advice or definitive timeout."""
+    task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    if not task_id or not _hermes.has_kanban_db():
+        return None
+    board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
+    try:
+        raw_cfg = _hermes.load_config()
+        sp_cfg = config.load_superpowers_config(raw_cfg)
+        routes = config.read_calling_mom_routes(raw_cfg)
+        if not sp_cfg["mom_advice_on_first_review_failure"]:
+            return None
+        if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
+            return None
+
+        with _hermes.connect_board(board) as conn:
+            task = _hermes.get_task(conn, task_id)
+            if task is None or _is_protected_card(task, routes) or task.model_override:
+                return None
+            if task.status in {"review", "done", "archived"}:
+                return None
+            comments = _hermes.list_comments(conn, task_id)
+            events = _hermes.list_events(conn, task_id)
+            info = analyze_card_reviews(
+                task, comments, events, mom_model=routes["mom_model"], reviewer_profile=routes["reviewer_profile"]
+            )
+            active = info["active_rejections"]
+            rev_id = info["latest_rejection_event_id"]
+            if active < 1 or active >= sp_cfg["worker_review_failures_before_mom"] or rev_id is None:
+                return None
+            if info["has_superpowers_advice_for_latest"] or info["has_calling_mom_advice_since_latest"]:
+                return None
+
+            key = state.advisory_key(board, task_id, rev_id)
+            rec = state.get_advisory(key)
+            if rec is None:
+                # Direct worker start without a prior dispatch tick -> trigger Mom advice now
+                res = process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
+                if res["action"] != "mom_advice_pending":
+                    return None
+                rec = state.get_advisory(key)
+
+            if rec is None or rec.get("status") in {"completed", "timed_out", "failed"}:
+                return None
+
+            # Still pending: wait bounded by <= 0.35 * hook_budget and remaining deadline
+            timeout_s = float(sp_cfg["mom_advice_timeout_s"])
+            hook_slice = _hermes.effective_hook_timeout(timeout_s, in_hook=True, raw_config=raw_cfg)
+            deadline_at = float(rec.get("deadline_at") or (time.time() + timeout_s))
+            slice_end = time.monotonic() + max(0.02, min(hook_slice, max(0.0, deadline_at - time.time())))
+            while time.monotonic() < slice_end:
+                cur = state.get_advisory(key)
+                if cur is None or cur.get("status") in {"completed", "timed_out", "failed"}:
+                    if cur and cur.get("status") == "timed_out":
+                        _record_timeout_note_once(conn, task_id, rev_id, timeout_s)
+                    return None
+                time.sleep(0.02)
+
+            # Re-check after bounded wait slice
+            cur = state.get_advisory(key)
+            if cur is None or cur.get("status") in {"completed", "failed"}:
+                return None
+            if cur.get("status") == "timed_out" or time.time() >= deadline_at:
+                state.finish_advisory(key, "timed_out", note="deadline reached in pre_tool_call")
+                _record_timeout_note_once(conn, task_id, rev_id, timeout_s)
+                return None
+
+            remaining = max(1, round(deadline_at - time.time()))
+            return {
+                "action": "block",
+                "message": (
+                    f"Waiting for Mom's first-review advice (~{remaining}s remaining before timeout). "
+                    "Do not edit files yet; call `kanban_show` again to read Mom's advice once posted."
+                ),
+            }
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: on_pre_tool failed for %s: %s", task_id, exc)
+        return None
+
+
+def on_tool_result(
+    ctx: Any,
+    tool_name: str = "",
+    args: dict | None = None,
+    result: Any = None,
+    status: str | None = None,
+    **_: Any,
+) -> str | None:
+    """Append a one-shot nudge on Mom's first ``kanban_show`` after a Mom review failure to use native ``second_opinion``."""
+    if tool_name != "kanban_show" or not isinstance(result, str) or status == "error":
+        return None
+    task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    if not task_id or not _hermes.has_kanban_db():
+        return None
+    run_id = os.environ.get("HERMES_KANBAN_RUN_ID", "1")
+    if (task_id, run_id) in _nudged_runs:
+        return None
+    board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
+    try:
+        raw_cfg = _hermes.load_config()
+        routes = config.read_calling_mom_routes(raw_cfg)
+        if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
+            return None
+        with _hermes.connect_board(board) as conn:
+            task = _hermes.get_task(conn, task_id)
+            if task is None or _is_protected_card(task, routes):
+                return None
+            if not routes["mom_model"] or task.model_override != routes["mom_model"]:
+                return None
+            comments = _hermes.list_comments(conn, task_id)
+            events = _hermes.list_events(conn, task_id)
+            info = analyze_card_reviews(
+                task, comments, events, mom_model=routes["mom_model"], reviewer_profile=routes["reviewer_profile"]
+            )
+            if info["mom_rejections"] >= 1 and not info["has_post_mom_advisory"]:
+                _nudged_runs.add((task_id, run_id))
+                nudge = (
+                    "\n\n[superpowers] This card already failed review while running on Mom. "
+                    "Before editing files, consult `calling-mom`'s native `second_opinion` tool "
+                    "with the unresolved review conflict so architectural/Olymp advisory guidance "
+                    "can be recorded on the card."
+                )
+                return result + nudge
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: on_tool_result failed for %s: %s", task_id, exc)
+    return None
