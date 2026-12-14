@@ -1,0 +1,157 @@
+import argparse
+import importlib.util
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _stage_minimal_skills(tmp_path: Path) -> Path:
+    skills = tmp_path / "skills"
+    us_ref = skills / "using-superpowers" / "references"
+    us_ref.mkdir(parents=True)
+    (skills / "using-superpowers" / "SKILL.md").write_text(
+        "---\nname: using-superpowers\ndescription: Start Superpowers workflow on Hermes\n---\n\n"
+        "## The Rule\nAlways check skills before acting.\n",
+        encoding="utf-8",
+    )
+    (us_ref / "hermes-tools.md").write_text(
+        "# Hermes Agent Tool Mapping\n- Read a file -> `read_file`\n",
+        encoding="utf-8",
+    )
+    (skills / "brainstorming").mkdir(parents=True)
+    (skills / "brainstorming" / "SKILL.md").write_text(
+        "---\nname: brainstorming\ndescription: Interactive design brainstorming\n---\n\n# Brainstorming\n",
+        encoding="utf-8",
+    )
+    return skills
+
+
+def test_all_role_bootstraps_are_static_and_under_spill_limit(tmp_path):
+    import bootstrap
+
+    skills_dir = _stage_minimal_skills(tmp_path)
+    first = bootstrap.build_role_bootstraps(str(skills_dir))
+    second = bootstrap.build_role_bootstraps(str(skills_dir))
+    assert set(first.keys()) == {"chat", "implementer", "reviewer"}
+    for role, text in first.items():
+        assert text == second[role], f"{role} bootstrap is not deterministic (breaks prompt cache)"
+        assert text.startswith("<EXTREMELY_IMPORTANT>")
+        assert text.rstrip().endswith("</EXTREMELY_IMPORTANT>")
+        assert len(text) < bootstrap.MAX_BOOTSTRAP_CHARS
+        assert len(text) < bootstrap.HERMES_CONTEXT_SPILL_LIMIT
+
+
+def test_subagent_platform_always_returns_none(tmp_path, fake_hermes_env):
+    import bootstrap
+
+    skills_dir = _stage_minimal_skills(tmp_path)
+    hook = bootstrap.make_pre_llm_hook(str(skills_dir))
+    assert hook(session_id="s1", user_message="hi", is_first_turn=True, platform="subagent") is None
+
+
+def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_hermes_env, monkeypatch):
+    import bootstrap
+
+    skills_dir = _stage_minimal_skills(tmp_path)
+    hook = bootstrap.make_pre_llm_hook(str(skills_dir))
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_0001")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    impl_res = hook(session_id="w1", user_message="work on card", is_first_turn=True, platform="cli")
+    assert impl_res is not None
+    assert "Kanban Implementer" in impl_res["context"]
+    assert "test-driven-development" in impl_res["context"]
+    assert hook(session_id="w1", user_message="next", is_first_turn=False, platform="cli") is None
+
+    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
+    rev_res = hook(session_id="r1", user_message="review card", is_first_turn=True, platform="cli")
+    assert rev_res is not None
+    assert "Kanban Code Reviewer" in rev_res["context"]
+    assert "kanban_request_changes" in rev_res["context"]
+
+
+def test_using_superpowers_slash_invocation_auto_creates_brainstorm_card_once_per_session(
+    tmp_path, fake_hermes_env, monkeypatch
+):
+    import bootstrap
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.chdir(tmp_path)
+    skills_dir = _stage_minimal_skills(tmp_path)
+    hook = bootstrap.make_pre_llm_hook(str(skills_dir))
+
+    res1 = hook(
+        session_id="chat-1",
+        user_message="/using-superpowers Build notifications service",
+        is_first_turn=True,
+        platform="cli",
+    )
+    assert res1 is not None
+    ctx_text = res1["context"]
+    assert "superpowers:brainstorming" in ctx_text
+    assert "IDEA.MD" in ctx_text
+    conn = fake_hermes_env.db.connection("default")
+    cards = fake_hermes_env.db.list_tasks(conn)
+    assert len(cards) == 1
+    assert "[brainstorming]" in cards[0].title
+    assert "[human]" in cards[0].title and "[local-only]" in cards[0].title
+
+    # Second turn in same session must NOT create a duplicate brainstorming card
+    res2 = hook(
+        session_id="chat-1",
+        user_message="/using-superpowers follow up",
+        is_first_turn=False,
+        platform="cli",
+    )
+    assert res2 is None
+    assert len(fake_hermes_env.db.list_tasks(conn)) == 1
+
+
+def test_register_wires_skills_tools_hooks_and_does_not_shadow_using_superpowers(
+    tmp_path, fake_hermes_env, mock_ctx, monkeypatch
+):
+    skills_dir = _stage_minimal_skills(tmp_path)
+    spec = importlib.util.spec_from_file_location("sp_root_plugin", ROOT / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "_skills_dir", lambda: str(skills_dir))
+
+    mod.register(mock_ctx)
+    assert "using-superpowers" in mock_ctx._skills
+    assert "brainstorming" in mock_ctx._skills
+    assert all(isinstance(p, Path) for p in mock_ctx._skills.values())
+    assert all(d.strip() for d in mock_ctx._descriptions.values())
+
+    assert set(mock_ctx._tools.keys()) == {
+        "superpowers_brainstorm_card",
+        "superpowers_publish_plan",
+        "superpowers_plan_status",
+    }
+    assert set(mock_ctx._hooks.keys()) == {
+        "pre_llm_call",
+        "kanban_task_claimed",
+        "on_kanban_dispatch_tick",
+        "pre_tool_call",
+        "transform_tool_result",
+    }
+    assert "superpowers" in mock_ctx._commands
+    assert "using-superpowers" not in mock_ctx._commands
+    assert "superpowers" in mock_ctx._cli_commands
+
+
+def test_cli_setup_syncs_superpowers_llm_allowlist_without_touching_calling_mom(fake_hermes_env):
+    import cli
+
+    before_cm = dict(fake_hermes_env.config["calling_mom"])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.handle_cli(args)
+    assert rc == 0
+
+    assert fake_hermes_env.config["calling_mom"] == before_cm
+    llm_cfg = fake_hermes_env.config["plugins"]["entries"]["superpowers"]["llm"]
+    assert llm_cfg["allow_model_override"] is True
+    assert llm_cfg["allow_provider_override"] is True
+    assert "deepseek/deepseek-v4.1-flash" in llm_cfg["allowed_models"]
+    assert "openrouter" in llm_cfg["allowed_providers"]
