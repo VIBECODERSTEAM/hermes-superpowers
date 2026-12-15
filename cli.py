@@ -222,6 +222,7 @@ def _pick_option(
     none_label: str | None = None,
     other_label: str | None = "other (type manually)",
     use_menu: bool = False,
+    footer: str | None = None,
 ) -> tuple[str, Any]:
     """Select one item from ``options`` = [(label, value)].
 
@@ -233,7 +234,10 @@ def _pick_option(
             labels.append(none_label)
         if other_label:
             labels.append(other_label)
-        idx = _hermes.menu(title, labels, min(max(0, default), max(0, len(labels) - 1)), search=labels)
+        menu_kwargs: dict[str, Any] = {"search": labels}
+        if footer:
+            menu_kwargs["footer"] = footer
+        idx = _hermes.menu(title, labels, min(max(0, default), max(0, len(labels) - 1)), **menu_kwargs)
         if idx is None:
             raise SetupCancelled()
         if idx < len(options):
@@ -250,6 +254,10 @@ def _pick_option(
         say(f"  {none_num}) {none_label}")
     if other_label:
         say(f"  o) {other_label}")
+    if footer:
+        say("")
+        for line in footer.splitlines():
+            say(f"  {line}")
 
     shown_default = default + 1
     for _ in range(3):
@@ -285,6 +293,7 @@ def _pick_route_interactive(
     ask: Callable[[str], str],
     say: Callable[[str], Any],
     use_menu: bool,
+    footer: str | None = None,
 ) -> tuple[str, str]:
     """Prompt user for a ``(provider, model)`` pair or empty ``("", "")`` when cleared/inherited."""
     if not providers:
@@ -315,6 +324,7 @@ def _pick_route_interactive(
         none_label=none_label,
         other_label="other (type PROVIDER/MODEL manually)",
         use_menu=use_menu,
+        footer=footer,
     )
     if kind == "none":
         return ("", "")
@@ -340,6 +350,7 @@ def _pick_route_interactive(
         none_label=None,
         other_label="other (type model id)",
         use_menu=use_menu,
+        footer=footer,
     )
     if m_kind == "other":
         typed = _safe_ask(ask, f"{role_label} model id for {slug} > ").strip()
@@ -664,16 +675,17 @@ def run_setup(
         sp_updates: dict[str, Any] = {}
 
         if interactive:
-            say(f"\nSuperpowers setup -> profile: {target_profile}")
-            say(
-                "Note: Mom / Alt Mom chosen here are used for code-review failures only "
-                "(1st-failure advice & 2nd-failure takeover) and do NOT modify calling_mom's config."
-            )
-            say("Choose 'Inherit from calling-mom' to reuse this profile's existing calling_mom Mom model.")
-
             with _hermes.scope_profile(target_profile):
                 providers = _hermes.list_providers(prof_raw)
             use_menu = bool(ask is input and _hermes.has_menu())
+            model_picker_footer = (
+                f"Profile: {target_profile}\n"
+                "Mom / Alt Mom chosen here are used for code-review failures only "
+                "(1st-failure advice & 2nd-failure takeover) and do NOT modify calling_mom's config.\n"
+                "Choose 'Inherit from calling-mom' to reuse this profile's existing calling_mom Mom model."
+            )
+            if not use_menu:
+                say(f"\nSuperpowers setup -> profile: {target_profile}")
 
             cur_sp_mom = sp_cur.get("mom") or {}
             cm_mom_label = (
@@ -691,10 +703,9 @@ def run_setup(
                 ask=ask,
                 say=say,
                 use_menu=use_menu,
+                footer=model_picker_footer,
             )
             sp_updates["mom"] = {"provider": mom_prov, "model": mom_mod} if (mom_prov and mom_mod) else _UNSET
-            if use_menu:
-                say(f"  Review-failure Mom     : {f'{mom_prov}/{mom_mod}' if (mom_prov and mom_mod) else cm_mom_label}")
 
             cur_sp_fb = sp_cur.get("mom_fallback") or {}
             fb_none_label = (
@@ -712,9 +723,12 @@ def run_setup(
                 ask=ask,
                 say=say,
                 use_menu=use_menu,
+                footer=model_picker_footer,
             )
             sp_updates["mom_fallback"] = {"provider": fb_prov, "model": fb_mod} if (fb_prov and fb_mod) else _UNSET
             if use_menu:
+                say(f"\nSuperpowers setup -> profile: {target_profile}")
+                say(f"  Review-failure Mom     : {f'{mom_prov}/{mom_mod}' if (mom_prov and mom_mod) else cm_mom_label}")
                 say(f"  Review-failure Alt Mom : {f'{fb_prov}/{fb_mod}' if (fb_prov and fb_mod) else fb_none_label}")
 
             try:

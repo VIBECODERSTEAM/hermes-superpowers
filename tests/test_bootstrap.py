@@ -215,9 +215,12 @@ def test_cli_setup_interactive_wizard_picks_mom_alt_mom_and_all_optional_setting
     args = parser.parse_args(["setup"])
     rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
     assert rc == 0
-    joined_say = "\n".join(spoken).lower()
-    assert "review failures only" in joined_say
-    assert "inherit from calling-mom" in joined_say
+    joined_say = "\n".join(spoken)
+    assert "note:" not in joined_say.lower()
+    assert "review failures only" in joined_say.lower()
+    assert "inherit from calling-mom" in joined_say.lower()
+    # Footer comment appears AFTER the numbered selector options
+    assert joined_say.index("o) other") < joined_say.index("Mom / Alt Mom chosen here")
 
     sp = fake_hermes_env.config["superpowers"]
     assert sp["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}

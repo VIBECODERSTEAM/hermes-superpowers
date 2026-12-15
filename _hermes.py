@@ -465,24 +465,108 @@ def menu(
     labels: list[str],
     default: int = 0,
     search: list[str] | None = None,
+    footer: str | None = None,
 ) -> int | None:
-    """Hermes's curses selector (arrow keys + `/` filter). Returns row index or None if cancelled."""
+    """Hermes's curses selector (arrow keys + `/` filter) with optional bottom footer.
+
+    Returns row index or None if cancelled.
+    """
     import sys
-    from hermes_cli.curses_ui import curses_radiolist, flush_stdin
+    import textwrap
+    from hermes_cli import curses_ui
 
     try:
         sys.stdout.flush()
     except Exception:
         pass
-    index = curses_radiolist(
-        title,
-        labels,
-        default,
-        searchable=True,
-        search_labels=search,
-        cancel_returns=-1,
-    )
-    flush_stdin()
+
+    index: int
+    footer_text = (footer or "").strip()
+    if footer_text and all(
+        hasattr(curses_ui, attr)
+        for attr in (
+            "_run_curses_menu",
+            "_draw_title_and_hint",
+            "_draw_plain_row",
+            "_draw_radio_item",
+            "_search_hint",
+            "_addnstr",
+            "_radio_numbered_fallback",
+            "NAV_SELECT",
+            "NAV_TOGGLE",
+        )
+    ):
+        raw_lines = [line.strip() for line in footer_text.splitlines() if line.strip()]
+        search_list = list(search) if search is not None else list(labels)
+
+        def _wrapped_footer(max_x: int) -> list[str]:
+            width = max(20, max_x - 4)
+            wrapped: list[str] = []
+            for line in raw_lines:
+                wrapped.extend(textwrap.wrap(line, width=width) or [""])
+            return wrapped
+
+        def _draw_header(stdscr, max_y, max_x, search=None, back_enabled=False):
+            hint = curses_ui._search_hint(search, True, "ENTER/SPACE select", "ESC cancel", back_enabled)
+            curses_ui._draw_title_and_hint(stdscr, title, hint, max_x, hint_row=1)
+            return 3
+
+        def _draw_row(stdscr, y, i, is_cursor, max_x):
+            radio = "●" if i == default else "○"
+            arrow = "→" if is_cursor else " "
+            prefix = f" {arrow} ({radio}) "
+            curses_ui._draw_plain_row(stdscr, y, prefix, max_x, is_cursor=is_cursor)
+            curses_ui._draw_radio_item(stdscr, y, len(prefix), labels[i], max_x, is_cursor=is_cursor)
+
+        def _draw_footer(stdscr, max_y, max_x):
+            import curses
+
+            lines = _wrapped_footer(max_x)
+            # Keep at least 6 rows for header + options; show footer right below the list / at bottom
+            max_footer = max(0, max_y - 7)
+            visible = lines[:max_footer]
+            if not visible:
+                return
+            start_y = max(4, max_y - len(visible) - 1)
+            for offset, line in enumerate(visible):
+                y = start_y + offset
+                if y < max_y - 1:
+                    curses_ui._addnstr(stdscr, y, 2, line, max_x - 3, curses.A_DIM)
+
+        def _on_action(action, cursor):
+            return cursor if action in (curses_ui.NAV_SELECT, curses_ui.NAV_TOGGLE) else -1
+
+        def _fallback():
+            print(f"\n  {footer_text}\n")
+            return curses_ui._radio_numbered_fallback(title, labels, default, -1)
+
+        reserve_rows = min(8, len(raw_lines) + 3)
+        index = curses_ui._run_curses_menu(
+            initial_cursor=default,
+            item_count=len(labels),
+            draw_header=_draw_header,
+            draw_row=_draw_row,
+            on_action=_on_action,
+            reserve_bottom=reserve_rows,
+            draw_footer=_draw_footer,
+            extra_color_pairs=True,
+            fallback=_fallback,
+            cancel_value=-1,
+            searchable=True,
+            search_labels=search_list,
+        )
+    else:
+        index = curses_ui.curses_radiolist(
+            title,
+            labels,
+            default,
+            description=footer_text or None,
+            searchable=True,
+            search_labels=search,
+            cancel_returns=-1,
+        )
+
+    curses_ui.flush_stdin()
     try:
         sys.stdout.flush()
     except Exception:
