@@ -163,3 +163,45 @@ def test_list_providers_requests_uncapped_picker_catalog(monkeypatch):
     assert captured["current_provider"] == "openai-codex"
     assert captured["current_model"] == "gpt-6.2-sol"
     assert rows[0]["models"] == ["gpt-6.2-sol", "gpt-6-sol"]
+
+
+def test_list_providers_refreshes_codex_oauth_and_loads_live_models_when_codex_detected(monkeypatch):
+    import sys
+    import types
+    import _hermes
+
+    calls: list[tuple] = []
+
+    def _fake_picker(**kwargs):
+        return [
+            {"slug": "openai-codex", "name": "OpenAI Codex", "models": ["gpt-6-sol", "gpt-6-luna"]},
+            {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]},
+        ]
+
+    def _fake_resolve_codex(*, refresh_if_expiring=True, read_only=False, **_kw):
+        calls.append(("resolve_codex", refresh_if_expiring, read_only))
+        return {"api_key": "fresh-codex-jwt", "base_url": "https://chatgpt.com/backend-api/codex"}
+
+    def _fake_get_codex_ids(*, access_token=None, base_url=None):
+        calls.append(("get_codex_model_ids", access_token, base_url))
+        return ["gpt-6.2-sol", "gpt-6.2-sol-900k", "gpt-6-sol"]
+
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_pkg.__path__ = []
+    fake_msp = types.ModuleType("hermes_cli.model_switch_providers")
+    fake_msp.list_picker_providers = _fake_picker
+    fake_auth = types.ModuleType("hermes_cli.auth")
+    fake_auth.resolve_codex_runtime_credentials = _fake_resolve_codex
+    fake_codex = types.ModuleType("hermes_cli.codex_models")
+    fake_codex.get_codex_model_ids = _fake_get_codex_ids
+
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.model_switch_providers", fake_msp)
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth", fake_auth)
+    monkeypatch.setitem(sys.modules, "hermes_cli.codex_models", fake_codex)
+
+    rows = _hermes.list_providers({"model": {"provider": "openai-codex"}})
+    assert ("resolve_codex", True, False) in calls
+    assert ("get_codex_model_ids", "fresh-codex-jwt", "https://chatgpt.com/backend-api/codex") in calls
+    codex_row = next(r for r in rows if r["slug"] == "openai-codex")
+    assert codex_row["models"] == ["gpt-6.2-sol", "gpt-6.2-sol-900k", "gpt-6-sol"]

@@ -180,12 +180,16 @@ def test_cli_setup_interactive_wizard_picks_mom_alt_mom_and_all_optional_setting
     # 9. worker_review_failures_before_mom: "3"
     # 10. mom_failures_after_advice_before_human: "4"
     answers = iter(["2", "1", "1", "2", "ideas", "y", "22", "600", "3", "4"])
+    spoken: list[str] = []
 
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
     assert rc == 0
+    joined_say = "\n".join(spoken).lower()
+    assert "review failures only" in joined_say
+    assert "inherit from calling-mom" in joined_say
 
     sp = fake_hermes_env.config["superpowers"]
     assert sp["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}

@@ -573,7 +573,12 @@ def run_setup(
         sp_updates: dict[str, Any] = {}
 
         if interactive:
-            say(f"\nSuperpowers setup -> target profile(s): {', '.join(target_profiles)}\n")
+            say(f"\nSuperpowers setup -> target profile(s): {', '.join(target_profiles)}")
+            say(
+                "Note: Mom / Alt Mom chosen here are used for code-review failures only "
+                "(1st-failure advice & 2nd-failure takeover) and do NOT modify calling_mom's config."
+            )
+            say("Choose 'Inherit from calling-mom' to reuse each profile's existing calling_mom Mom model.\n")
 
             with _hermes.scope_profile(baseline_profile):
                 providers = _hermes.list_providers(baseline_raw)
@@ -583,10 +588,10 @@ def run_setup(
             cm_mom_label = (
                 f"Inherit from calling-mom ({cm_routes['mom_provider']}/{cm_routes['mom_model']})"
                 if (cm_routes["mom_provider"] and cm_routes["mom_model"])
-                else "Keep unset (inherit calling-mom when configured)"
+                else "Inherit from calling-mom (not set yet)"
             )
             mom_prov, mom_mod = _pick_route_interactive(
-                "Mom (1st-review advice & 2nd-failure takeover)",
+                "Review-failure Mom (review failures only: 1st-failure advice & 2nd-failure takeover)",
                 providers=providers,
                 current_provider=str(cur_sp_mom.get("provider") or ""),
                 current_model=str(cur_sp_mom.get("model") or ""),
@@ -605,7 +610,7 @@ def run_setup(
                 else "None (no Alt Mom fallback)"
             )
             fb_prov, fb_mod = _pick_route_interactive(
-                "Alt Mom fallback (used if primary Mom fails on 1st-review advice)",
+                "Review-failure Alt Mom fallback (review failures only: used if primary Mom fails)",
                 providers=providers,
                 current_provider=str(cur_sp_fb.get("provider") or ""),
                 current_model=str(cur_sp_fb.get("model") or ""),

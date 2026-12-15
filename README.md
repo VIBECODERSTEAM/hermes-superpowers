@@ -61,14 +61,14 @@ hermes superpowers status
 
 ## Optional Configuration (`config.yaml`)
 
-Works out of the box by inheriting `calling_mom`'s Mom, Alt Mom, and `reviewer` configuration. Run `hermes superpowers setup` interactively (or with flags like `--profiles`, `--mom`, `--alt-mom`, `--timeout`, `--non-interactive`) or edit `config.yaml` directly:
+Works out of the box by inheriting each profile's `calling_mom` Mom, Alt Mom, and `reviewer` configuration. Any `superpowers.mom` / `superpowers.mom_fallback` overrides apply to **code-review failures only** and never modify `calling_mom`'s own settings. Run `hermes superpowers setup` interactively (or with flags like `--profiles`, `--mom`, `--alt-mom`, `--timeout`, `--non-interactive`) or edit `config.yaml` directly:
 
 ```yaml
 superpowers:
-  mom:                                        # Optional override; omit to inherit calling_mom.mom
+  mom:                                        # Optional review-failures-only override; omit to inherit calling_mom.mom
     provider: ""
     model: ""
-  mom_fallback:                               # Optional Alt Mom used if primary Mom fails on 1st-review advice
+  mom_fallback:                               # Optional review-failures-only Alt Mom fallback
     provider: ""
     model: ""
   brainstorming_dir: "brainstorming"

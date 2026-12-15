@@ -280,8 +280,30 @@ def link_tasks(conn: Any, parent_id: str, child_id: str) -> None:
     kb.link_tasks(conn, parent_id, child_id)
 
 
+def _refresh_live_codex_models() -> list[str]:
+    """Refresh an expiring Codex OAuth token via Hermes's locked auth store and fetch live Codex models."""
+    try:
+        from hermes_cli.auth import resolve_codex_runtime_credentials
+        from hermes_cli.codex_models import get_codex_model_ids
+
+        creds = resolve_codex_runtime_credentials(refresh_if_expiring=True, read_only=False)
+        token = str((creds or {}).get("api_key") or "").strip()
+        base_url = str((creds or {}).get("base_url") or "").strip() or None
+        if not token:
+            return []
+        models = get_codex_model_ids(access_token=token, base_url=base_url)
+        return [str(m) for m in (models or []) if str(m).strip()]
+    except Exception:
+        return []
+
+
 def list_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Authenticated providers and their full (uncapped) model catalogs for interactive setup."""
+    """Authenticated providers and their full (uncapped) model catalogs for interactive setup.
+
+    If ``openai-codex`` is detected, refreshes an expiring Codex OAuth token through Hermes's
+    locked auth store and fetches the live account model catalog from OpenAI Codex so
+    account-gated models (e.g. ``gpt-6.2-sol``) appear instead of the 10-item offline fallback.
+    """
     try:
         from hermes_cli import model_switch_providers as msp
 
@@ -300,15 +322,24 @@ def list_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
             rows = msp.list_picker_providers(**kwargs)
         else:
             rows = msp.list_authenticated_providers(**kwargs, for_picker=True)
-        return [
-            {
-                "slug": str(r["slug"]),
-                "name": str(r.get("name") or r["slug"]),
-                "models": list(r.get("models") or []),
-            }
-            for r in rows
-            if isinstance(r, dict) and r.get("slug")
-        ]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            if not (isinstance(r, dict) and r.get("slug")):
+                continue
+            slug = str(r["slug"])
+            models = list(r.get("models") or [])
+            if slug.lower() == "openai-codex":
+                live_codex = _refresh_live_codex_models()
+                if live_codex:
+                    models = live_codex
+            out.append(
+                {
+                    "slug": slug,
+                    "name": str(r.get("name") or slug),
+                    "models": models,
+                }
+            )
+        return out
     except Exception:
         return []
 
