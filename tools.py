@@ -9,8 +9,11 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-import _hermes
-import config
+try:
+    from . import _hermes, config
+except ImportError:
+    import _hermes
+    import config
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 

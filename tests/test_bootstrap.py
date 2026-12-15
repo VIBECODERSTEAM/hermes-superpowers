@@ -155,3 +155,45 @@ def test_cli_setup_syncs_superpowers_llm_allowlist_without_touching_calling_mom(
     assert llm_cfg["allow_provider_override"] is True
     assert "deepseek/deepseek-v4.1-flash" in llm_cfg["allowed_models"]
     assert "openrouter" in llm_cfg["allowed_providers"]
+
+
+def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_tools_exists(
+    mock_ctx, monkeypatch
+):
+    import sys
+    import types
+
+    # Mirror real Hermes runtime: top-level `tools`, `config`, `cli` exist in sys.modules
+    # and the plugin is loaded as package `hermes_plugins.superpowers`.
+    for name in ("tools", "config", "cli", "state", "bootstrap", "escalation"):
+        fake_core = types.ModuleType(name)
+        fake_core.__path__ = []
+        monkeypatch.setitem(sys.modules, name, fake_core)
+
+    ns = types.ModuleType("hermes_plugins")
+    ns.__path__ = []
+    ns.__package__ = "hermes_plugins"
+    monkeypatch.setitem(sys.modules, "hermes_plugins", ns)
+
+    mod_name = "hermes_plugins.superpowers"
+    for k in [k for k in list(sys.modules) if k == mod_name or k.startswith(mod_name + ".")]:
+        monkeypatch.delitem(sys.modules, k, raising=False)
+
+    spec = importlib.util.spec_from_file_location(
+        mod_name, ROOT / "__init__.py", submodule_search_locations=[str(ROOT)]
+    )
+    mod = importlib.util.module_from_spec(spec)
+    mod.__package__ = mod_name
+    mod.__path__ = [str(ROOT)]
+    monkeypatch.setitem(sys.modules, mod_name, mod)
+    spec.loader.exec_module(mod)
+
+    mod.register(mock_ctx)
+    assert "superpowers" in mock_ctx._cli_commands
+    assert "superpowers" in mock_ctx._commands
+    assert set(mock_ctx._tools.keys()) == {
+        "superpowers_brainstorm_card",
+        "superpowers_publish_plan",
+        "superpowers_plan_status",
+    }
+    assert "using-superpowers" in mock_ctx._skills

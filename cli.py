@@ -6,9 +6,12 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-import _hermes
-import bootstrap
-import config
+try:
+    from . import _hermes, bootstrap, config
+except ImportError:
+    import _hermes
+    import bootstrap
+    import config
 
 
 def setup_parser(parser: argparse.ArgumentParser) -> None:

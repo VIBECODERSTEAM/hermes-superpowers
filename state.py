@@ -20,7 +20,10 @@ def state_path() -> Path:
     override = os.environ.get("SUPERPOWERS_STATE", "").strip()
     if override:
         return Path(override)
-    import _hermes
+    try:
+        from . import _hermes
+    except ImportError:
+        import _hermes
 
     return _hermes.hermes_data_dir() / "superpowers-state.json"
 

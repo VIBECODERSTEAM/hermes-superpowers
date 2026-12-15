@@ -8,9 +8,12 @@ import re
 from pathlib import Path
 from typing import Any, Mapping
 
-import _hermes
-import config
-import tools
+try:
+    from . import _hermes, config, tools
+except ImportError:
+    import _hermes
+    import config
+    import tools
 
 logger = logging.getLogger(__name__)
 

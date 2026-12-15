@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import logging
 import os
@@ -15,19 +16,18 @@ _HERE = Path(__file__).resolve().parent
 
 
 def _load_local(name: str):
-    """Import sibling module reliably whether loaded as a package or by file path."""
+    """Import sibling module from this plugin package (never colliding with Hermes top-level packages)."""
+    if __package__ and __package__ in sys.modules:
+        return importlib.import_module(f".{name}", __package__)
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
-    try:
-        return __import__(name)
-    except ImportError:
-        spec = importlib.util.spec_from_file_location(name, _HERE / f"{name}.py")
-        if spec is None or spec.loader is None:
-            raise
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-        return mod
+    spec = importlib.util.spec_from_file_location(name, _HERE / f"{name}.py")
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load local plugin module {name!r} from {_HERE}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _skills_dir() -> str:

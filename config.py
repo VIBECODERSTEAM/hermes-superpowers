@@ -64,7 +64,10 @@ def _merge(default: Any, override: Any) -> Any:
 def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Overlay ``superpowers:`` from Hermes config onto typed defaults."""
     if raw_config is None:
-        import _hermes
+        try:
+            from . import _hermes
+        except ImportError:
+            import _hermes
 
         raw_config = _hermes.load_config()
     section = raw_config.get("superpowers") if isinstance(raw_config, dict) else None
@@ -84,7 +87,10 @@ def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[st
 def read_calling_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read-only view of Calling Mom's Mom model, reviewer, markers, and verify policy."""
     if raw_config is None:
-        import _hermes
+        try:
+            from . import _hermes
+        except ImportError:
+            import _hermes
 
         raw_config = _hermes.load_config()
     cm = raw_config.get("calling_mom") if isinstance(raw_config, dict) else None

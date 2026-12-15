@@ -30,9 +30,12 @@ import threading
 import time
 from typing import Any
 
-import _hermes
-import config
-import state
+try:
+    from . import _hermes, config, state
+except ImportError:
+    import _hermes
+    import config
+    import state
 
 logger = logging.getLogger(__name__)
 
