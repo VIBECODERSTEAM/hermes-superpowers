@@ -260,7 +260,7 @@ def test_cli_setup_flags_configure_mom_alt_mom_and_settings_non_interactively(fa
     assert sp["mom_failures_after_advice_before_human"] == 3
 
 
-def test_cli_setup_without_p_shows_profile_checklist_and_writes_only_checked_profiles(fake_hermes_env, monkeypatch):
+def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fake_hermes_env, monkeypatch):
     import _hermes
     import cli
 
@@ -268,7 +268,7 @@ def test_cli_setup_without_p_shows_profile_checklist_and_writes_only_checked_pro
         "default": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
         "coder": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
         "worker": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
-        "reviewer": {"model": {"provider": "anthropic", "model": "claude-opus-5"}},
+        "reviewer": {"model": {"provider": "anthropic", "default": "claude-opus-5"}},
     }
     saved_profiles: list[str] = []
 
@@ -286,41 +286,42 @@ def test_cli_setup_without_p_shows_profile_checklist_and_writes_only_checked_pro
         {"slug": "openrouter", "name": "OpenRouter", "models": ["deepseek/deepseek-v4.1-flash", "qwen/qwen3-coder"]},
         {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]},
     ]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None, profile=None: providers)
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-    monkeypatch.setattr(_hermes, "has_checklist", lambda: False)
 
-    # Interactive answers:
-    # 0. Profile checklist: "2,3" -> coder + worker (leaving default & reviewer unchecked)
+    # Interactive answers (single profile only):
+    # 0. Profile selector: "2" -> coder ONLY
     # 1. Mom provider: "2" (anthropic)
     # 2. Mom model: "1" (claude-sonnet-5)
     # 3. Alt Mom provider: "1" (openrouter)
     # 4. Alt Mom model: "2" (qwen/qwen3-coder)
     # 5-10. Optional settings (press Enter to keep defaults)
-    answers = iter(["2,3", "2", "1", "1", "2", "", "", "", "", "", ""])
+    answers = iter(["2", "2", "1", "1", "2", "", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
+    # Multi-profile --profiles flag must no longer exist
+    assert not any("--profiles" in a.option_strings for a in parser._actions)
     args = parser.parse_args(["setup"])
     rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
     assert rc == 0
 
-    assert saved_profiles == ["coder", "worker"]
+    assert saved_profiles == ["coder"]
     assert "superpowers" not in profile_configs["default"]
+    assert "superpowers" not in profile_configs["worker"]
     assert "superpowers" not in profile_configs["reviewer"]
-    for prof in ("coder", "worker"):
-        assert profile_configs[prof]["superpowers"]["mom"] == {
-            "provider": "anthropic",
-            "model": "claude-sonnet-5",
-        }
-        assert profile_configs[prof]["superpowers"]["mom_fallback"] == {
-            "provider": "openrouter",
-            "model": "qwen/qwen3-coder",
-        }
-        llm_cfg = profile_configs[prof]["plugins"]["entries"]["superpowers"]["llm"]
-        assert {"claude-sonnet-5", "qwen/qwen3-coder"} <= set(llm_cfg["allowed_models"])
+    assert profile_configs["coder"]["superpowers"]["mom"] == {
+        "provider": "anthropic",
+        "model": "claude-sonnet-5",
+    }
+    assert profile_configs["coder"]["superpowers"]["mom_fallback"] == {
+        "provider": "openrouter",
+        "model": "qwen/qwen3-coder",
+    }
+    llm_cfg = profile_configs["coder"]["plugins"]["entries"]["superpowers"]["llm"]
+    assert {"claude-sonnet-5", "qwen/qwen3-coder"} <= set(llm_cfg["allowed_models"])
 
 
-def test_cli_setup_with_explicit_p_skips_profile_checklist(fake_hermes_env, monkeypatch):
+def test_cli_setup_with_explicit_p_skips_profile_selector(fake_hermes_env, monkeypatch):
     import _hermes
     import cli
 
@@ -343,11 +344,10 @@ def test_cli_setup_with_explicit_p_skips_profile_checklist(fake_hermes_env, monk
         ),
     )
     providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None, profile=None: providers)
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-    monkeypatch.setattr(_hermes, "has_checklist", lambda: False)
 
-    # Starts directly at Mom provider (no profile checklist prompt!)
+    # Starts directly at Mom provider (no profile selector prompt!)
     answers = iter(["1", "1", "2", "", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
@@ -358,41 +358,7 @@ def test_cli_setup_with_explicit_p_skips_profile_checklist(fake_hermes_env, monk
     assert "superpowers" not in profile_configs["default"]
 
 
-def test_cli_setup_profiles_flag_configures_multiple_profiles_non_interactively(fake_hermes_env, monkeypatch):
-    import _hermes
-    import cli
-
-    profile_configs = {"default": {}, "coder": {}, "worker": {}}
-    saved_profiles: list[str] = []
-
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder", "worker"])
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs[p or "default"]))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: (
-            profile_configs.__setitem__(profile or "default", dict(cfg)),
-            saved_profiles.append(profile or "default"),
-        ),
-    )
-
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args([
-        "setup",
-        "--profiles", "coder,worker",
-        "--mom", "anthropic/claude-sonnet-5",
-        "--non-interactive",
-    ])
-    rc = cli.handle_cli(args)
-    assert rc == 0
-    assert saved_profiles == ["coder", "worker"]
-    assert "superpowers" not in profile_configs["default"]
-    assert profile_configs["coder"]["superpowers"]["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
-    assert profile_configs["worker"]["superpowers"]["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
-
-
-def test_cli_setup_checklist_cancel_aborts_without_writing(fake_hermes_env, monkeypatch):
+def test_cli_setup_profile_menu_cancel_aborts_without_writing(fake_hermes_env, monkeypatch):
     import _hermes
     import cli
 
@@ -401,429 +367,86 @@ def test_cli_setup_checklist_cancel_aborts_without_writing(fake_hermes_env, monk
     monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder"])
     monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: {})
     monkeypatch.setattr(_hermes, "save_profile_config", lambda cfg, profile=None: saved.append(profile or "default"))
-    monkeypatch.setattr(_hermes, "has_checklist", lambda: True)
-    monkeypatch.setattr(_hermes, "checklist", lambda title, items, selected: None)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: True)
+    monkeypatch.setattr(_hermes, "menu", lambda title, labels, default=0, search=None: None)
 
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
-    # Pass ask=input so curses checklist path is exercised
     rc = cli.run_setup(args, ask=input, say=lambda _m="": None, interactive=True)
     assert rc == 1
     assert saved == []
 
 
-def test_cli_setup_creates_clean_reviewer_profile_when_missing(fake_hermes_env, monkeypatch):
+def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating(fake_hermes_env, monkeypatch):
     import _hermes
     import cli
 
     fake_hermes_env.profiles.discard("reviewer")
     profile_configs = {
         "coder": {
-            "calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}},
-        },
-    }
-    created: list[tuple] = []
-    installed: list[tuple[str, str | None]] = []
-    enabled: list[tuple[str, str]] = []
-    disabled: list[tuple[str, str]] = []
-    installed_by_profile: dict[str, set[str]] = {
-        "coder": {"superpowers", "calling-mom"},
-    }
-
-    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: list(profile_configs.keys()))
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
-    )
-
-    def _fake_create(name, *, no_alias=True, seed_model=False):
-        created.append((name, no_alias, seed_model))
-        fake_hermes_env.profiles.add(name)
-        profile_configs[name] = {}
-        installed_by_profile[name] = set()  # clean profile starts with empty plugins/
-        return fake_hermes_env.tmp_path / name
-
-    def _fake_install(source, *, profile=None):
-        installed.append((source, profile))
-        if "superpowers" in source:
-            installed_by_profile.setdefault(profile or "default", set()).add("superpowers")
-        return True
-
-    monkeypatch.setattr(_hermes, "create_profile", _fake_create)
-    monkeypatch.setattr(_hermes, "install_plugin", _fake_install)
-    monkeypatch.setattr(_hermes, "enable_plugin", lambda slug, profile=None: (enabled.append((slug, profile or "default")), True)[1])
-    monkeypatch.setattr(_hermes, "disable_plugin", lambda slug, profile=None: (disabled.append((slug, profile or "default")), True)[1])
-    monkeypatch.setattr(
-        _hermes,
-        "plugin_installed",
-        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
-    )
-
-    providers = [
-        {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5", "claude-opus-5"]},
-    ]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
-    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-
-    # Answers:
-    # 1. Mom provider: 1 (anthropic), 2. Mom model: 1 (claude-sonnet-5)
-    # 3. Alt Mom provider: 2 (none)
-    # 4-9. Optional settings: Enter x6
-    # 10. Create missing reviewer profile? "y"
-    # 11. Reviewer provider: 1 (anthropic), 12. Reviewer model: 2 (claude-opus-5)
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y", "1", "2"])
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
-    assert rc == 0
-
-    assert created == [("reviewer", True, False)]
-    assert profile_configs["reviewer"]["model"] == {"provider": "anthropic", "default": "claude-opus-5"}
-    assert installed == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "reviewer")]
-    # Clean profile does not have calling-mom installed, so disable_plugin must NOT be called (avoids error)
-    assert ("calling-mom", "reviewer") not in disabled
-
-
-def test_cli_setup_prompts_to_install_and_tune_calling_mom_with_superpowers_mom_defaults(fake_hermes_env, monkeypatch):
-    import _hermes
-    import cli
-
-    profile_configs = {"coder": {}}
-    installed_plugins: set[str] = {"superpowers"}
-    install_calls: list[tuple[str, str | None]] = []
-    enabled_calls: list[tuple[str, str | None]] = []
-    cm_setup_calls: list[dict] = []
-
-    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder", "reviewer"])
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
-    )
-    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug in installed_plugins)
-
-    def _fake_install(source, *, profile=None):
-        install_calls.append((source, profile))
-        installed_plugins.add("calling-mom")
-        return True
-
-    monkeypatch.setattr(_hermes, "install_plugin", _fake_install)
-    monkeypatch.setattr(_hermes, "enable_plugin", lambda slug, profile=None: (enabled_calls.append((slug, profile)), True)[1])
-    monkeypatch.setattr(
-        _hermes,
-        "run_calling_mom_setup",
-        lambda profile, *, mom=None, fallback=None, interactive=False: (
-            cm_setup_calls.append({"profile": profile, "mom": mom, "fallback": fallback, "interactive": interactive}),
-            True,
-        )[1],
-    )
-
-    providers = [
-        {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]},
-        {"slug": "openrouter", "name": "OpenRouter", "models": ["qwen/qwen3-coder"]},
-    ]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
-    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-
-    # Answers:
-    # 1. Mom provider: 1 (anthropic), 2. Mom model: 1 (claude-sonnet-5)
-    # 3. Alt Mom provider: 2 (openrouter), 4. Alt Mom model: 1 (qwen/qwen3-coder)
-    # 5-10. Optional settings: Enter x6
-    # 11. Install calling-mom? "y"
-    # 12. Tune calling-mom with superpowers.mom defaults? "y"
-    answers = iter(["1", "1", "2", "1", "", "", "", "", "", "", "y", "y"])
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
-    assert rc == 0
-
-    assert install_calls == [("https://github.com/SlyBase/calling-mom", "coder")]
-    assert ("calling-mom", "coder") in enabled_calls
-    assert cm_setup_calls == [
-        {
-            "profile": "coder",
-            "mom": ("anthropic", "claude-sonnet-5"),
-            "fallback": ("openrouter", "qwen/qwen3-coder"),
-            "interactive": False,
+            "calling_mom": {
+                "mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"},
+                "mom_fallback": {"provider": "openai", "model": "gpt-4.1-mini"},
+                "olymp": {"provider": "anthropic", "model": "claude-opus-5"},
+            }
         }
-    ]
-
-
-def test_cli_setup_tunes_already_installed_calling_mom_when_unconfigured_using_superpowers_mom(
-    fake_hermes_env, monkeypatch
-):
-    import _hermes
-    import cli
-
-    profile_configs = {"coder": {}}
-    cm_setup_calls: list[dict] = []
-
-    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder", "reviewer"])
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
-    )
-    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: True)
-    monkeypatch.setattr(_hermes, "enable_plugin", lambda slug, profile=None: True)
-    monkeypatch.setattr(
-        _hermes,
-        "run_calling_mom_setup",
-        lambda profile, *, mom=None, fallback=None, interactive=False: (
-            cm_setup_calls.append({"profile": profile, "mom": mom, "fallback": fallback}),
-            True,
-        )[1],
-    )
-
-    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
-    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-
-    # 1. Mom: anthropic/claude-sonnet-5; 2. Alt Mom: none; 3. Optional x6; 4. Tune calling-mom? "y"
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y"])
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
-    assert rc == 0
-
-    assert cm_setup_calls == [
-        {"profile": "coder", "mom": ("anthropic", "claude-sonnet-5"), "fallback": None}
-    ]
-
-
-def test_cli_setup_never_enables_or_tunes_calling_mom_on_reviewer_profile(fake_hermes_env, monkeypatch):
-    import _hermes
-    import cli
-
-    profile_configs = {
-        "default": {},
-        "coder": {},
-        "reviewer": {"plugins": {"disabled": ["calling-mom"]}},
     }
-    enabled_calls: list[tuple[str, str | None]] = []
-    cm_setup_calls: list[str] = []
-
-    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: None)
-    monkeypatch.setattr(_hermes, "current_profile", lambda: "default")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder", "reviewer"])
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "default", {})))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "default", dict(cfg)),
-    )
-    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: True)
-    monkeypatch.setattr(_hermes, "enable_plugin", lambda slug, profile=None: (enabled_calls.append((slug, profile)), True)[1])
-    monkeypatch.setattr(
-        _hermes,
-        "run_calling_mom_setup",
-        lambda profile, *, mom=None, fallback=None, interactive=False: (cm_setup_calls.append(profile), True)[1],
-    )
-
-    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
-    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-    monkeypatch.setattr(_hermes, "has_checklist", lambda: False)
-
-    # User checks BOTH coder (#2) AND reviewer (#3), sets Mom, then says "y" to tune calling-mom
-    answers = iter(["2,3", "1", "1", "2", "", "", "", "", "", "", "y"])
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
-    assert rc == 0
-
-    assert cm_setup_calls == ["coder"]
-    assert ("calling-mom", "reviewer") not in enabled_calls
-
-
-def test_cli_setup_offers_to_install_superpowers_on_target_profiles_missing_it(fake_hermes_env, monkeypatch):
-    import _hermes
-    import cli
-
-    profile_configs = {
-        "coder": {
-            "calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}},
-        },
-    }
-    installed_by_profile = {
-        "coder": {"calling-mom"},  # superpowers missing on coder
-        "reviewer": {"superpowers"},
-    }
-    install_calls: list[tuple[str, str | None]] = []
-
-    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder", "reviewer"])
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
-    )
-    monkeypatch.setattr(
-        _hermes,
-        "plugin_installed",
-        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
-    )
-
-    def _fake_install(source, *, profile=None):
-        install_calls.append((source, profile))
-        if "superpowers" in source:
-            installed_by_profile.setdefault(profile or "default", set()).add("superpowers")
-        return True
-
-    monkeypatch.setattr(_hermes, "install_plugin", _fake_install)
-    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
-    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-
-    # Mom: 1/1, Alt Mom: 2 (none), Optional x6, Install superpowers on coder? "y"
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y"])
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
-    assert rc == 0
-    assert install_calls == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "coder")]
-
-
-def test_cli_setup_warns_and_skips_mnemosyne_auto_install_on_reviewer(fake_hermes_env, monkeypatch):
-    import _hermes
-    import cli
-
-    fake_hermes_env.profiles.discard("reviewer")
-    profile_configs = {
-        "coder": {
-            "calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}},
-        },
-    }
-    installed_by_profile: dict[str, set[str]] = {
-        "coder": {"superpowers", "calling-mom", "mnemosyne"},
-    }
-    install_calls: list[tuple[str, str | None]] = []
+    saved_profiles: list[str] = []
     spoken: list[str] = []
 
     monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
     monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: list(profile_configs.keys()))
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder"])
     monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
     monkeypatch.setattr(
         _hermes,
         "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
+        lambda cfg, profile=None: (
+            profile_configs.__setitem__(profile or "coder", dict(cfg)),
+            saved_profiles.append(profile or "coder"),
+        ),
     )
-
-    def _fake_create(name, *, no_alias=True, seed_model=False):
-        fake_hermes_env.profiles.add(name)
-        profile_configs[name] = {}
-        installed_by_profile[name] = set()
-        return fake_hermes_env.tmp_path / name
-
-    def _fake_install(source, *, profile=None):
-        install_calls.append((source, profile))
-        if "superpowers" in source:
-            installed_by_profile.setdefault(profile or "default", set()).add("superpowers")
-        return True
-
-    monkeypatch.setattr(_hermes, "create_profile", _fake_create)
-    monkeypatch.setattr(_hermes, "install_plugin", _fake_install)
-    monkeypatch.setattr(
-        _hermes,
-        "plugin_installed",
-        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
-    )
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug in {"superpowers", "calling-mom"})
     providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    # Mom: 1/1, Alt Mom: 2, Optional x6, Create reviewer? y, Reviewer model: 1/1 (NO mnemosyne install prompt)
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y", "1", "1"])
+    # No extra prompt for creating reviewer — just recommendations!
+    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
     rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
     assert rc == 0
-    assert install_calls == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "reviewer")]
+    assert saved_profiles == ["coder"]
+    assert "reviewer" not in fake_hermes_env.profiles
     output = "\n".join(spoken)
-    assert "[WARN]" in output and "mnemosyne" in output and "skipping" in output.lower()
+    assert "hermes profile create reviewer --no-alias" in output
+    assert "superpowers" in output.lower()
+    assert "mnemosyne" in output.lower()
 
 
-def test_cli_setup_warns_and_skips_gracefully_when_plugin_install_fails(fake_hermes_env, monkeypatch):
-    import _hermes
-    import cli
-
-    profile_configs = {
-        "coder": {},
-        "reviewer": {"model": {"provider": "openai-codex", "default": "gpt-6.2-sol"}},
-    }
-    installed_by_profile: dict[str, set[str]] = {
-        "coder": set(),
-        "reviewer": set(),
-    }
-    spoken: list[str] = []
-
-    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
-    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder", "reviewer"])
-    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
-    monkeypatch.setattr(
-        _hermes,
-        "save_profile_config",
-        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
-    )
-    monkeypatch.setattr(
-        _hermes,
-        "plugin_installed",
-        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
-    )
-    # Simulate failed/blocked auto-install for every plugin
-    monkeypatch.setattr(_hermes, "install_plugin", lambda source, profile=None: False)
-    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
-    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
-    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
-
-    # Mom: 1/1, Alt Mom: 2, Optional x6, Install superpowers on coder? y, Install superpowers on reviewer? y, Install calling-mom? y
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y", "y", "y"])
-    parser = argparse.ArgumentParser()
-    cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
-    assert rc == 0
-    output = "\n".join(spoken)
-    assert output.count("[WARN]") >= 3
-    assert "skipping" in output.lower()
-
-
-def test_cli_setup_repairs_existing_reviewer_profile_missing_superpowers(fake_hermes_env, monkeypatch):
+def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, monkeypatch):
     import _hermes
     import cli
 
     profile_configs = {
         "coder": {
-            "calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}},
+            "calling_mom": {
+                "mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"},
+                "mom_fallback": {"provider": "openai", "model": "gpt-4.1-mini"},
+                "olymp": {"provider": "anthropic", "model": "claude-opus-5"},
+            }
         },
         "reviewer": {"model": {"provider": "openai-codex", "default": "gpt-6.2-sol"}},
     }
     installed_by_profile = {
         "coder": {"superpowers", "calling-mom"},
-        "reviewer": set(),  # exists, but superpowers not installed yet
+        # reviewer is missing superpowers & mnemosyne, AND wrongly has calling-mom installed!
+        "reviewer": {"calling-mom"},
     }
-    install_calls: list[tuple[str, str | None]] = []
+    spoken: list[str] = []
 
     monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
     monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
@@ -839,26 +462,72 @@ def test_cli_setup_repairs_existing_reviewer_profile_missing_superpowers(fake_he
         "plugin_installed",
         lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
     )
-
-    def _fake_install(source, *, profile=None):
-        install_calls.append((source, profile))
-        if "superpowers" in source:
-            installed_by_profile.setdefault(profile or "default", set()).add("superpowers")
-        return True
-
-    monkeypatch.setattr(_hermes, "install_plugin", _fake_install)
     providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    # Mom: 1/1, Alt Mom: 2, Optional x6, Install superpowers on existing reviewer? y
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y"])
+    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
     assert rc == 0
-    assert install_calls == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "reviewer")]
+    output = "\n".join(spoken)
+    assert "hermes -p reviewer plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers" in output
+    assert "mnemosyne" in output.lower()
+    assert "hermes -p reviewer plugins remove calling-mom" in output
+
+
+def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    # Case A: calling-mom installed on coder, but NO Mom, Alt Mom, or Olymp configured
+    profile_configs = {"coder": {}, "reviewer": {}}
+    installed_by_profile = {
+        "coder": {"superpowers", "calling-mom"},
+        "reviewer": {"superpowers", "mnemosyne"},
+    }
+    spoken_a: list[str] = []
+
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder", "reviewer"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
+    monkeypatch.setattr(
+        _hermes,
+        "save_profile_config",
+        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
+    )
+    monkeypatch.setattr(
+        _hermes,
+        "plugin_installed",
+        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
+    )
+    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+
+    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken_a.append, interactive=True)
+    assert rc == 0
+    out_a = "\n".join(spoken_a)
+    assert "[WARN]" in out_a
+    assert "Mom" in out_a and "Alt Mom" in out_a and "Olymp" in out_a
+    assert "hermes -p coder calling-mom setup" in out_a
+
+    # Case B: calling-mom NOT installed on coder
+    installed_by_profile["coder"] = {"superpowers"}
+    spoken_b: list[str] = []
+    answers_b = iter(["1", "1", "2", "", "", "", "", "", ""])
+    rc_b = cli.run_setup(args, ask=lambda _p="": next(answers_b), say=spoken_b.append, interactive=True)
+    assert rc_b == 0
+    out_b = "\n".join(spoken_b)
+    assert "hermes -p coder plugins install https://github.com/SlyBase/calling-mom" in out_b
+    assert "hermes -p coder calling-mom setup" in out_b
 
 
 def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_tools_exists(

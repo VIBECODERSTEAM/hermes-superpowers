@@ -24,7 +24,7 @@ Execute tasks sequentially without pausing for routine check-ins:
 
 ## Final Review & Branch Finishing
 
-1. Run the full test suite and inspect `git diff <base>..HEAD` against the spec and Review Focus (using `superpowers:requesting-code-review`, dispatching a fresh reviewer via `delegate_task` on your strongest configured `advanced-delegation` route if available).
+1. Run the full test suite and inspect `git diff <base>..HEAD` against the spec and Review Focus (using `superpowers:requesting-code-review`, dispatching a fresh read-only reviewer via `delegate_task` if available).
 2. Fix any Critical/Important findings via TDD in one pass; report deferred Minors and all Rulings transparently.
 3. Store any durable architectural lessons in Mnemosyne (never routine execution logs).
 4. Invoke `skill_view("superpowers:finishing-a-development-branch")` — never merge, push, open a PR, or delete the worktree without your human partner's explicit choice.

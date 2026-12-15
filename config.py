@@ -136,11 +136,19 @@ def read_calling_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[st
     if not (fb_model and fb_provider):
         fb_model, fb_provider = "", ""
 
+    olymp_block = cm.get("olymp") if isinstance(cm.get("olymp"), dict) else {}
+    olymp_model = str(olymp_block.get("model") or "").strip()
+    olymp_provider = str(olymp_block.get("provider") or "").strip()
+    if not (olymp_model and olymp_provider):
+        olymp_model, olymp_provider = "", ""
+
     return {
         "mom_model": mom_model,
         "mom_provider": mom_provider,
         "mom_fallback_model": fb_model,
         "mom_fallback_provider": fb_provider,
+        "olymp_model": olymp_model,
+        "olymp_provider": olymp_provider,
         "reviewer_profile": reviewer_profile,
         "review_marker": review_marker,
         "crit_marker": str(cm.get("marker") or "[crit]").strip(),

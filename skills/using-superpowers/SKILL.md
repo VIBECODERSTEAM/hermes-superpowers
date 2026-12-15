@@ -1,6 +1,6 @@
 ---
 name: using-superpowers
-description: Use when starting any Hermes session - establishes how to find and invoke Superpowers skills, coordinate interactive brainstorming cards, Kanban execution, Calling Mom, Mnemosyne, and Advanced Delegation
+description: Use when starting any Hermes session - establishes how to find and invoke Superpowers skills, coordinate interactive milestone cards, Kanban execution, Calling Mom, and Mnemosyne
 ---
 
 <SUBAGENT-STOP>
@@ -24,7 +24,6 @@ If there is even a 1% chance a skill applies to what you are doing, you MUST inv
 
 - **Project Board & Per-Stage Chat Milestone Cards:** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (`superpowers_brainstorm_card`). Interactive stages (brainstorming, planning, final decision) ALWAYS run in chat with protected milestone cards linking to real files (`IDEA.MD`, spec, plan) — workers and `calling-mom` never process them. Completing `[brainstorming]` automatically opens a `[planning]` milestone card; `superpowers_publish_plan` marks `[planning]` `done` and publishes strictly sequential `[review]` cards on one shared git worktree.
 - **Mnemosyne (Continuous, High-Signal Only):** When Mnemosyne memory tools are active, recall relevant architectural decisions, project conventions, and past lessons whenever useful. Store ONLY durable knowledge (approved architectural rulings, conventions, non-obvious root causes) — never routine task progress or execution logs (which live in Kanban card comments).
-- **Advanced Delegation (Interactive Chat Only):** Use `delegate_task` (with configured `model_map` or `profile_routes`) only for interactive research, parallel recon, and spec `builder-check` — never inside Kanban workers.
 - **Human Branch Finishing Gate:** Never merge, push, open a PR, or delete a worktree automatically after Final Whole-Branch Review; wait for the human's explicit choice via `superpowers:finishing-a-development-branch`.
 
 ## Platform Reference

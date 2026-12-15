@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A **Hermes-native** Superpowers engineering workflow plugin built specifically for **Hermes Agent (`>=0.22.5`)**, designed to work seamlessly alongside **Hermes Kanban**, **`calling-mom`**, **`mnemosyne`**, and **`advanced-delegation`**.
+A **Hermes-native** Superpowers engineering workflow plugin built specifically for **Hermes Agent (`>=0.22.5`)**, designed to work seamlessly alongside **Hermes Kanban**, **`calling-mom`**, and **`mnemosyne`**.
 
 Based on the original [obra/superpowers](https://github.com/obra/superpowers) project.
 
@@ -10,7 +10,7 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 
 ![Superpowers for Hermes — End-to-End Workflow](assets/how-it-works.jpg)
 
-1. **Interactive Chat (`/using-superpowers <topic>`):** Creates a protected `[brainstorming] [human] [local-only]` Kanban card linked to `IDEA.MD`, recalls durable conventions from **Mnemosyne**, uses **Advanced Delegation** for codebase recon and spec validation, and marks the Brainstorming card `done` once the Design Spec and Implementation Plan are approved.
+1. **Interactive Chat (`superpowers:using-superpowers` / `/using-superpowers`):** Auto-creates a project Kanban board if missing, tracks each interactive human stage with a protected milestone card (`[brainstorming]` → `IDEA.MD` & Spec → `[planning]` → Plan), and recalls durable conventions from **Mnemosyne**.
 2. **Sequential Kanban Tasks (`superpowers_publish_plan`):** Publishes `Task 1 [review] → Task 2 [review] → … → Task N [review]` on a single shared git worktree (`dir:<worktree>`). On review rejections, everything stays inside the **same card**:
    - **1st failed review:** Mom posts second-opinion advice (no execution takeover, no Olymp) and the worker retries.
    - **2nd failed review:** The card's execution model escalates to Mom-grade while preserving prompt-cache prefixes and full history.
@@ -21,12 +21,12 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 
 ## Key Features
 
-- **Chat Brainstorming with Board Visibility:** Run `/using-superpowers <topic>` in regular chat to design interactively while keeping a protected brainstorming card (`IDEA.MD`) visible on your Kanban board — safely ignored by workers and `calling-mom`.
+- **Chat Brainstorming & Planning with Board Visibility:** Interactive human stages always run in chat while keeping protected milestone cards (`[brainstorming]`, `[planning]`) linked to `IDEA.MD`, Spec, and Plan visible on your project's Kanban board — safely ignored by workers and `calling-mom`.
 - **Plan-to-Kanban Execution:** Turns approved plans into a sequential chain of task cards on one shared git worktree, so each task builds cleanly on reviewed commits with zero git conflicts.
 - **Independent Review on Every Card:** Every task and the final whole-branch review run tests (`verify:`) and pass through an independent `reviewer` profile before moving forward.
 - **Smart `calling-mom` Review Escalation:** Keeps all native `calling-mom` and Olymp safeguards intact, while adding automatic review-failure recovery on the same card (Mom advice on failure #1 → Mom takeover on failure #2 → native Olymp advisory before asking you).
 - **Human-Controlled Finish:** Pauses cleanly once implementation and final review pass — nothing merges, pushes, or creates a PR without your approval.
-- **Fits Your Hermes Stack:** Uses **Mnemosyne** for durable project knowledge, **Advanced Delegation** for fast interactive research, and role-aware prompts tailored to Chat, Implementer, and Reviewer sessions.
+- **Fits Your Hermes Stack:** Uses **Mnemosyne** for durable project knowledge and role-aware prompts tailored to Chat, Implementer, and Reviewer sessions.
 
 ## Installation & Setup
 
@@ -34,14 +34,13 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 # 1. Install plugin from GitHub
 hermes plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers
 
-# 2. Run the interactive Superpowers setup wizard:
-#    - Without `-p`, opens a checkbox menu to pick which Hermes profiles to configure
-#    - Picks review-failure Mom / Alt Mom models (or inherits from calling-mom) + settings
+# 2. Run interactive Superpowers setup for one profile at a time:
+#    - Without `-p`, lets you pick a single Hermes profile to configure (never modifies other profiles)
+#    - Picks review-failure Mom / Alt Mom models (or inherits from calling-mom) + thresholds
 #    - Grants plugins.entries.superpowers.llm access
-#    - Offers to create a clean `reviewer` profile (no cloning; enables superpowers, disables calling-mom) if missing
-#    - Checks if `calling-mom` is installed and offers to install & tune it using your superpowers.mom defaults
+#    - Prints clear recommendations & commands for your `reviewer` profile and `calling-mom`
 hermes superpowers setup
-# Or target a single profile directly (skips the profile checklist):
+# Or target a specific profile directly:
 # hermes -p <your-profile> superpowers setup
 
 # 3. Verify installation
@@ -51,7 +50,7 @@ hermes superpowers status
 
 ## Optional Configuration (`config.yaml`)
 
-Works out of the box by inheriting each profile's `calling_mom` Mom, Alt Mom, and `reviewer` configuration. Any `superpowers.mom` / `superpowers.mom_fallback` overrides apply to **code-review failures only** and never modify `calling_mom`'s own settings. Run `hermes superpowers setup` interactively (or with flags like `--profiles`, `--mom`, `--alt-mom`, `--timeout`, `--non-interactive`) or edit `config.yaml` directly:
+Works out of the box by inheriting each profile's `calling_mom` Mom, Alt Mom, and `reviewer` configuration. Any `superpowers.mom` / `superpowers.mom_fallback` overrides apply to **code-review failures only** and never modify `calling_mom`'s own settings. Run `hermes superpowers setup` interactively (or with flags like `--mom`, `--alt-mom`, `--timeout`, `--max-tokens`, `--non-interactive`) or edit `config.yaml` directly:
 
 ```yaml
 superpowers:

@@ -44,6 +44,12 @@ def test_no_foreign_harness_artifacts_exist():
     present = [p for p in FORBIDDEN_PATHS if (ROOT / p).exists()]
     assert present == [], f"foreign harness files found: {present}"
 
+    for path in list(ROOT.glob("*.py")) + [ROOT / "README.md", ROOT / "plugin.yaml"] + list((ROOT / "skills").rglob("*.md")):
+        text = path.read_text(encoding="utf-8").lower()
+        assert "advanced-delegation" not in text and "advanced delegation" not in text, (
+            f"Unexpected advanced-delegation reference in {path.relative_to(ROOT)}"
+        )
+
 
 def test_every_skill_has_valid_frontmatter_and_no_foreign_or_obsolete_refs():
     skills_dir = ROOT / "skills"

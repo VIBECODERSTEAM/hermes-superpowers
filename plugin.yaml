@@ -7,11 +7,10 @@ manifest_version: 2
 author: hermes-superpowers
 description: >
   Hermes-native Superpowers engineering workflow plugin. Pairs interactive
-  brainstorming (with protected Kanban tracking cards linked to IDEA.MD) with
-  strictly sequential Kanban plan execution, independent per-card and
-  whole-branch code review, non-intrusive Calling Mom review escalation,
-  Mnemosyne durable knowledge recall/storage, and Advanced Delegation for
-  interactive research.
+  brainstorming and planning (with protected Kanban milestone cards linked to
+  IDEA.MD, Spec, and Plan) with strictly sequential Kanban plan execution,
+  independent per-card and whole-branch code review, non-intrusive Calling Mom
+  review escalation, and Mnemosyne durable knowledge recall/storage.
 provides_tools:
   - superpowers_brainstorm_card
   - superpowers_publish_plan

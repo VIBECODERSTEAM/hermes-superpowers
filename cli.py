@@ -14,7 +14,6 @@ except ImportError:
     import bootstrap
     import config
 
-
 _SUPERPOWERS_REPO = "https://github.com/VIBECODERSTEAM/hermes-superpowers"
 _CALLING_MOM_REPO = "https://github.com/SlyBase/calling-mom"
 
@@ -30,22 +29,17 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
 
     sp_setup = sub.add_parser(
         "setup",
-        help="Configure Mom / Alt Mom provider+model, Superpowers settings, and LLM permissions",
-    )
-    sp_setup.add_argument(
-        "--profiles",
-        default=None,
-        help="Comma-separated Hermes profile names to configure (default: interactive checkbox selector when -p is omitted)",
+        help="Configure Superpowers for one Hermes profile (Mom / Alt Mom routes, thresholds, LLM permissions, and recommendations)",
     )
     sp_setup.add_argument(
         "--mom",
         default=None,
-        help="Mom route as PROVIDER/MODEL (or 'inherit' to use calling-mom's Mom)",
+        help="Review-failure Mom route as PROVIDER/MODEL (or 'inherit' to use calling-mom's Mom)",
     )
     sp_setup.add_argument(
         "--alt-mom",
         default=None,
-        help="Alt Mom fallback route as PROVIDER/MODEL (or 'none' to clear)",
+        help="Review-failure Alt Mom fallback route as PROVIDER/MODEL (or 'none' to clear)",
     )
     sp_setup.add_argument(
         "--brainstorming-dir",
@@ -92,16 +86,6 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         help="Failed reviews on Mom after advisory before pausing for human (default: 2)",
     )
     sp_setup.add_argument(
-        "--create-reviewer",
-        action="store_true",
-        help="Create a clean independent reviewer profile if missing (no cloning)",
-    )
-    sp_setup.add_argument(
-        "--reviewer-model",
-        default=None,
-        help="Provider/model (PROVIDER/MODEL) for the newly created reviewer profile",
-    )
-    sp_setup.add_argument(
         "--non-interactive",
         action="store_true",
         help="Apply flags and sync plugins.entries.superpowers.llm without interactive prompts",
@@ -118,6 +102,10 @@ def _fmt_route(provider: str, model: str, source: str = "") -> str:
         return "(unset)"
     suffix = f" ({source})" if source else ""
     return f"{provider} / {model}{suffix}"
+
+
+def _profile_cmd_prefix(profile: str) -> str:
+    return "hermes" if profile == "default" else f"hermes -p {profile}"
 
 
 def _cmd_status() -> int:
@@ -405,7 +393,6 @@ def _prompt_int(label: str, current: int, *, minimum: int, ask: Callable[[str], 
 
 def _has_explicit_flags(args: Any) -> bool:
     flag_attrs = (
-        "profiles",
         "mom",
         "alt_mom",
         "brainstorming_dir",
@@ -414,126 +401,82 @@ def _has_explicit_flags(args: Any) -> bool:
         "max_tokens",
         "worker_fails_before_mom",
         "mom_fails_before_human",
-        "reviewer_model",
     )
-    return bool(getattr(args, "create_reviewer", False)) or any(
-        getattr(args, a, None) is not None for a in flag_attrs
-    )
+    return any(getattr(args, a, None) is not None for a in flag_attrs)
 
 
-def _pick_profiles_interactive(
+def _pick_single_profile_interactive(
     profiles: list[str],
     *,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
-    use_checklist: bool,
-) -> list[str]:
-    """Show a checkbox menu of installed Hermes profiles and return the selected profile names."""
+    use_menu: bool,
+) -> str:
+    """Single-select one Hermes profile to configure (never touches other profiles)."""
     active = _hermes.current_profile()
     reviewer_names: set[str] = set()
-    configured_indices: set[int] = set()
-    profile_cfgs: dict[str, dict[str, Any]] = {}
+    options: list[tuple[str, str]] = []
+    default_idx = 0
 
-    for idx, name in enumerate(profiles):
+    cfgs: dict[str, dict[str, Any]] = {}
+    for name in profiles:
         cfg = _hermes.load_profile_config(name) or {}
-        profile_cfgs[name] = cfg
-        cm_routes = config.read_calling_mom_routes(cfg)
-        if cm_routes["reviewer_profile"]:
-            reviewer_names.add(cm_routes["reviewer_profile"])
-        sp_sec = cfg.get("superpowers")
-        if isinstance(sp_sec, dict) and sp_sec:
-            configured_indices.add(idx)
+        cfgs[name] = cfg
+        cm_r = config.read_calling_mom_routes(cfg)
+        if cm_r["reviewer_profile"]:
+            reviewer_names.add(cm_r["reviewer_profile"])
 
-    if configured_indices:
-        preselected = set(configured_indices)
-    elif active in profiles and active != "default" and active not in reviewer_names:
-        preselected = {profiles.index(active)}
-    else:
-        preselected = set()
-
-    labels: list[str] = []
     for idx, name in enumerate(profiles):
+        cfg = cfgs[name]
         tags: list[str] = []
         if name == active:
             tags.append("active")
-        enabled_list = ((profile_cfgs[name].get("plugins") or {}).get("enabled")) or []
+        enabled_list = ((cfg.get("plugins") or {}).get("enabled")) or []
         if isinstance(enabled_list, list) and "superpowers" in enabled_list:
             tags.append("enabled")
-        if idx in configured_indices:
+        sp_sec = cfg.get("superpowers")
+        if isinstance(sp_sec, dict) and sp_sec:
             tags.append("configured")
         if name in reviewer_names:
             tags.append("reviewer")
         suffix = f"  ({', '.join(tags)})" if tags else ""
-        labels.append(f"{name}{suffix}")
+        options.append((f"{name}{suffix}", name))
+        if name == active:
+            default_idx = idx
 
-    title = "Select Hermes profiles to configure with Superpowers"
-    if use_checklist:
-        picked = _hermes.checklist(title, labels, preselected)
-        if picked is None:
-            raise SetupCancelled()
-        return [profiles[i] for i in picked]
-
-    say(f"{title}:")
-    for idx, label in enumerate(labels, 1):
-        mark = "x" if (idx - 1) in preselected else " "
-        say(f"  {idx}) [{mark}] {label}")
-    ans = _safe_ask(
-        ask,
-        "Profiles (comma/space numbers e.g. 2,3, 'all', 'none', or Enter to keep checked) > ",
-    ).strip().lower()
-    if not ans:
-        return [profiles[i] for i in sorted(preselected)]
-    if ans == "all":
-        return list(profiles)
-    if ans == "none":
-        return []
-
-    chosen_idx: list[int] = []
-    for token in ans.replace(",", " ").split():
-        if token.isdigit():
-            n = int(token)
-            if 1 <= n <= len(profiles) and (n - 1) not in chosen_idx:
-                chosen_idx.append(n - 1)
-        elif token in profiles:
-            i = profiles.index(token)
-            if i not in chosen_idx:
-                chosen_idx.append(i)
-    return [profiles[i] for i in chosen_idx]
+    _, chosen = _pick_option(
+        "Select ONE Hermes profile to configure with Superpowers (other profiles will not be modified):",
+        options,
+        ask=ask,
+        say=say,
+        default=default_idx,
+        none_label=None,
+        other_label=None,
+        use_menu=use_menu,
+    )
+    return str(chosen)
 
 
-def _resolve_target_profiles(
-    args: Any | None,
+def _resolve_target_profile(
     *,
     interactive: bool,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
-) -> list[str]:
-    """Determine which Hermes profile(s) setup will modify."""
-    profiles_flag = getattr(args, "profiles", None) if args is not None else None
-    if profiles_flag:
-        requested = [p.strip() for p in str(profiles_flag).replace(" ", ",").split(",") if p.strip()]
-        available = _hermes.list_profiles()
-        unknown = [p for p in requested if p not in available]
-        if unknown:
-            raise ValueError(
-                f"Unknown profile(s): {', '.join(unknown)}. Available: {', '.join(available)}"
-            )
-        return list(dict.fromkeys(requested))
-
+) -> str:
+    """Resolve the single Hermes profile that setup will configure."""
     explicit = _hermes.explicit_cli_profile()
     if explicit:
-        return [explicit]
+        return explicit
 
     if interactive:
         available = _hermes.list_profiles()
         if len(available) > 1:
-            use_checklist = bool(ask is input and _hermes.has_checklist())
-            return _pick_profiles_interactive(
-                available, ask=ask, say=say, use_checklist=use_checklist
-            )
-        return available[:1] if available else [_hermes.current_profile()]
+            use_menu = bool(ask is input and _hermes.has_menu())
+            return _pick_single_profile_interactive(available, ask=ask, say=say, use_menu=use_menu)
+        if available:
+            return available[0]
 
-    return [_hermes.current_profile()]
+    return _hermes.current_profile()
 
 
 def _sync_llm_allowlist(raw: dict[str, Any], routes_to_allow: list[tuple[str, str]]) -> None:
@@ -560,244 +503,102 @@ def _sync_llm_allowlist(raw: dict[str, Any], routes_to_allow: list[tuple[str, st
     raw["plugins"] = plugins
 
 
-def _warn_if_mnemosyne_missing_on_reviewer(
-    reviewer_name: str,
+def _print_setup_recommendations(
+    target_profile: str,
+    prof_raw: dict[str, Any],
+    eff_routes: dict[str, Any],
     *,
-    baseline_profile: str,
-    interactive: bool,
-    say: Callable[[str], Any],
-) -> bool:
-    """Warn and skip auto-install when mnemosyne is on the worker profile but not on reviewer."""
-    if not interactive:
-        return False
-    if _hermes.plugin_installed("mnemosyne", profile=reviewer_name):
-        return True
-    if _hermes.plugin_installed("mnemosyne", profile=baseline_profile):
-        say(
-            f"[WARN] Plugin 'mnemosyne' is installed on '{baseline_profile}' but not on '{reviewer_name}' — "
-            "skipping auto-install (optional; mnemosyne uses its own installer, e.g. `mnemosyne-hermes install`)."
-        )
-    return False
-
-
-def _setup_missing_reviewer_profile(
-    reviewer_name: str,
-    *,
-    baseline_profile: str,
-    providers: list[dict[str, Any]],
-    default_mom: tuple[str, str] | None,
-    reviewer_model_flag: str | None,
-    create_flag: bool,
-    interactive: bool,
-    ask: Callable[[str], str],
-    say: Callable[[str], Any],
-    use_menu: bool,
-) -> None:
-    """Create a clean, non-cloned reviewer profile (or install missing required plugins on an existing one)."""
-    if not reviewer_name:
-        return
-
-    if _hermes.profile_exists(reviewer_name):
-        if interactive and not _hermes.plugin_installed("superpowers", profile=reviewer_name):
-            say(
-                f"\nReviewer profile '{reviewer_name}' exists but does not have 'superpowers' installed "
-                "(needed for the Reviewer role prompt and review skills)."
-            )
-            if _prompt_bool(f"Install & enable 'superpowers' on '{reviewer_name}' now?", True, ask):
-                ok = _hermes.install_plugin(_SUPERPOWERS_REPO, profile=reviewer_name)
-                if ok:
-                    say(f"Installed 'superpowers' on reviewer profile '{reviewer_name}'.")
-                else:
-                    say(
-                        f"[WARN] Could not auto-install 'superpowers' on '{reviewer_name}' — skipping. "
-                        f"Install manually: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"
-                    )
-        _warn_if_mnemosyne_missing_on_reviewer(
-            reviewer_name,
-            baseline_profile=baseline_profile,
-            interactive=interactive,
-            say=say,
-        )
-        return
-
-    if not interactive and not create_flag:
-        return
-
-    if interactive and not create_flag:
-        say(f"\nIndependent reviewer profile '{reviewer_name}' was not found (required for strict [review] plans).")
-        if not _prompt_bool(
-            f"Create clean '{reviewer_name}' profile now (no cloning; installs superpowers, leaves calling-mom off)?",
-            True,
-            ask,
-        ):
-            return
-
-    if reviewer_model_flag:
-        rev_prov, rev_mod = _parse_route_spec(reviewer_model_flag)
-    elif interactive:
-        cur_p, cur_m = default_mom if default_mom else ("", "")
-        rev_prov, rev_mod = _pick_route_interactive(
-            f"Reviewer profile '{reviewer_name}' model (independent strong reviewer)",
-            providers=providers,
-            current_provider=cur_p,
-            current_model=cur_m,
-            none_label="Skip setting model for now",
-            default_to_none=not (cur_p and cur_m),
-            ask=ask,
-            say=say,
-            use_menu=use_menu,
-        )
-    elif default_mom and all(default_mom):
-        rev_prov, rev_mod = default_mom
-    else:
-        rev_prov, rev_mod = "", ""
-
-    _hermes.create_profile(reviewer_name, no_alias=True, seed_model=False)
-    rev_cfg = dict(_hermes.load_profile_config(reviewer_name) or {})
-    if rev_prov and rev_mod:
-        model_cfg = dict(rev_cfg.get("model") or {})
-        model_cfg["provider"] = rev_prov
-        model_cfg["default"] = rev_mod
-        for stale in ("base_url", "api_key", "api_mode"):
-            model_cfg.pop(stale, None)
-        rev_cfg["model"] = model_cfg
-        _hermes.save_profile_config(rev_cfg, profile=reviewer_name)
-
-    if _hermes.plugin_installed("superpowers", profile=reviewer_name):
-        sp_ok = _hermes.enable_plugin("superpowers", profile=reviewer_name)
-    else:
-        sp_ok = _hermes.install_plugin(_SUPERPOWERS_REPO, profile=reviewer_name)
-        if not sp_ok:
-            say(
-                f"[WARN] Could not auto-install 'superpowers' on '{reviewer_name}' — skipping. "
-                f"Install manually: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"
-            )
-
-    if _hermes.plugin_installed("calling-mom", profile=reviewer_name):
-        _hermes.disable_plugin("calling-mom", profile=reviewer_name)
-
-    mnem_ok = _warn_if_mnemosyne_missing_on_reviewer(
-        reviewer_name,
-        baseline_profile=baseline_profile,
-        interactive=interactive,
-        say=say,
-    )
-
-    model_desc = f"{rev_prov}/{rev_mod}" if (rev_prov and rev_mod) else "(unset — run `hermes -p reviewer model`)"
-    sp_note = "superpowers: enabled" if sp_ok else "superpowers: skipped (install manually)"
-    mnem_note = "mnemosyne: enabled" if mnem_ok else "mnemosyne: optional/not installed"
-    say(
-        f"Created clean reviewer profile '{reviewer_name}' "
-        f"(model: {model_desc}; {sp_note}; {mnem_note}; calling-mom & advanced-delegation: intentionally omitted)."
-    )
-    if rev_prov:
-        say(f"  Tip: verify reviewer auth with: hermes -p {reviewer_name} auth status {rev_prov}")
-
-
-def _setup_calling_mom_step(
-    target_profiles: list[str],
-    *,
-    reviewer_profiles: set[str],
-    default_mom: tuple[str, str] | None,
-    default_fallback: tuple[str, str] | None,
-    interactive: bool,
-    ask: Callable[[str], str],
     say: Callable[[str], Any],
 ) -> None:
-    """Check if calling-mom is installed; prompt to install and tune it using superpowers.mom defaults.
+    """Print read-only health checks & exact commands for reviewer profile and calling-mom (never mutates)."""
+    notes: list[str] = []
+    prefix = _profile_cmd_prefix(target_profile)
 
-    Reviewer profiles (and profiles where ``calling-mom`` is explicitly disabled) are always
-    excluded so an independent reviewer never supervises itself.
-    """
-    if not interactive:
-        return
-
-    excluded_lower = {p.strip().lower() for p in reviewer_profiles if p and p.strip()}
-    eligible_profiles: list[str] = []
-    for prof in target_profiles:
-        cfg = _hermes.load_profile_config(prof) or {}
-        cm_r = config.read_calling_mom_routes(cfg)
-        if cm_r["reviewer_profile"]:
-            excluded_lower.add(cm_r["reviewer_profile"].strip().lower())
-    for prof in target_profiles:
-        if prof.strip().lower() in excluded_lower:
-            continue
-        cfg = _hermes.load_profile_config(prof) or {}
-        disabled_plugins = ((cfg.get("plugins") or {}).get("disabled")) or []
-        if isinstance(disabled_plugins, list) and "calling-mom" in disabled_plugins:
-            continue
-        eligible_profiles.append(prof)
-
-    if not eligible_profiles:
-        return
-
-    missing_cm = [p for p in eligible_profiles if not _hermes.plugin_installed("calling-mom", profile=p)]
-    just_installed_profiles: set[str] = set()
-
-    if missing_cm:
-        say(
-            f"\nPlugin 'calling-mom' is not installed on {', '.join(missing_cm)} "
-            "(handles worker supervision, review routing, and Olymp advisory)."
+    # 1. Target profile superpowers install/enable status
+    if not _hermes.plugin_installed("superpowers", profile=target_profile):
+        notes.append(
+            f"[WARN] Plugin 'superpowers' is not installed on '{target_profile}'.\n"
+            f"       Run: {prefix} plugins install {_SUPERPOWERS_REPO}"
         )
-        if _prompt_bool(f"Install 'calling-mom' now from {_CALLING_MOM_REPO}?", True, ask):
-            for prof in missing_cm:
-                ok = _hermes.install_plugin(_CALLING_MOM_REPO, profile=prof)
-                if ok and _hermes.plugin_installed("calling-mom", profile=prof):
-                    just_installed_profiles.add(prof)
-                else:
-                    prefix = "hermes" if prof == "default" else f"hermes -p {prof}"
-                    say(
-                        f"[WARN] Could not auto-install 'calling-mom' on '{prof}' — skipping. "
-                        f"Install manually: {prefix} plugins install {_CALLING_MOM_REPO}"
-                    )
+    else:
+        enabled_list = ((prof_raw.get("plugins") or {}).get("enabled")) or []
+        if not (isinstance(enabled_list, list) and "superpowers" in enabled_list):
+            notes.append(
+                f"[TIP]  Enable 'superpowers' on '{target_profile}':\n"
+                f"       {prefix} plugins enable superpowers"
+            )
 
-    # Determine which eligible (non-reviewer) target profiles have calling-mom installed and need tuning
-    profiles_to_tune: list[str] = []
-    for prof in eligible_profiles:
-        if not _hermes.plugin_installed("calling-mom", profile=prof):
-            continue
-        if prof in just_installed_profiles:
-            profiles_to_tune.append(prof)
-            continue
-        cfg = _hermes.load_profile_config(prof) or {}
-        cm_r = config.read_calling_mom_routes(cfg)
-        if not (cm_r["mom_provider"] and cm_r["mom_model"]):
-            profiles_to_tune.append(prof)
-
-    if not profiles_to_tune:
-        return
-
-    mom_desc = f"{default_mom[0]}/{default_mom[1]}" if (default_mom and all(default_mom)) else "(interactive)"
-    fb_desc = (
-        f", Alt Mom={default_fallback[0]}/{default_fallback[1]}"
-        if (default_fallback and all(default_fallback))
-        else ""
-    )
-    if not _prompt_bool(
-        f"Tune 'calling-mom' on {', '.join(profiles_to_tune)} using Mom={mom_desc}{fb_desc} from superpowers.mom?",
-        True,
-        ask,
-    ):
-        return
-
-    for prof in profiles_to_tune:
-        _hermes.enable_plugin("calling-mom", profile=prof)
-        use_interactive_cm = not (default_mom and all(default_mom))
-        ok = _hermes.run_calling_mom_setup(
-            prof,
-            mom=default_mom if not use_interactive_cm else None,
-            fallback=default_fallback if (not use_interactive_cm and default_fallback and all(default_fallback)) else None,
-            interactive=use_interactive_cm,
+    # 2. Reviewer profile checks (read-only recommendations)
+    reviewer_name = eff_routes["reviewer_profile"] or "reviewer"
+    if not _hermes.profile_exists(reviewer_name):
+        notes.append(
+            f"[WARN] Independent reviewer profile '{reviewer_name}' was not found (required for strict [review] plans).\n"
+            f"       Create a clean profile and set up its strong model, superpowers, and optional mnemosyne:\n"
+            f"         hermes profile create {reviewer_name} --no-alias\n"
+            f"         hermes -p {reviewer_name} config set model.provider <provider> --force\n"
+            f"         hermes -p {reviewer_name} config set model.default <strong-model> --force\n"
+            f"         hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}\n"
+            f"         # Optional (if you use Mnemosyne): also set up mnemosyne in '{reviewer_name}' (e.g. mnemosyne-hermes install)"
         )
-        if ok:
-            say(f"Configured 'calling-mom' on profile '{prof}' (Mom: {mom_desc}{fb_desc}).")
+    else:
+        if not _hermes.plugin_installed("superpowers", profile=reviewer_name):
+            notes.append(
+                f"[WARN] Reviewer profile '{reviewer_name}' does not have 'superpowers' installed (needed for Reviewer role & skills).\n"
+                f"       Run: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"
+            )
+        if not _hermes.plugin_installed("mnemosyne", profile=reviewer_name):
+            notes.append(
+                f"[TIP]  Reviewer profile '{reviewer_name}' does not have 'mnemosyne' installed.\n"
+                f"       Optional: install mnemosyne in '{reviewer_name}' (e.g. mnemosyne-hermes install) so the reviewer can recall project conventions."
+            )
+        if _hermes.plugin_installed("calling-mom", profile=reviewer_name):
+            notes.append(
+                f"[WARN] Plugin 'calling-mom' is installed in reviewer profile '{reviewer_name}' — an independent reviewer should NOT supervise itself.\n"
+                f"       Please uninstall it from '{reviewer_name}':\n"
+                f"         hermes -p {reviewer_name} plugins remove calling-mom"
+            )
+
+    # 3. calling-mom checks on target profile (skipped if target profile itself is the reviewer profile)
+    if target_profile.strip().lower() != reviewer_name.strip().lower():
+        if not _hermes.plugin_installed("calling-mom", profile=target_profile):
+            notes.append(
+                f"[WARN] Plugin 'calling-mom' is not installed on '{target_profile}' (handles worker supervision, review routing, and Olymp advisory).\n"
+                f"       Install and configure it:\n"
+                f"         {prefix} plugins install {_CALLING_MOM_REPO}\n"
+                f"         {prefix} calling-mom setup"
+            )
         else:
-            prefix = "hermes" if prof == "default" else f"hermes -p {prof}"
-            flags = f" --mom {default_mom[0]}/{default_mom[1]}" if (default_mom and all(default_mom)) else ""
-            if default_fallback and all(default_fallback):
-                flags += f" --fallback {default_fallback[0]}/{default_fallback[1]}"
-            say(f"Could not auto-run calling-mom setup on '{prof}'. Run manually: {prefix} calling-mom setup{flags}")
-    say("  Tip: run `hermes [-p <profile>] calling-mom setup` anytime to also configure Olymp or notifications.")
+            cm = config.read_calling_mom_routes(prof_raw)
+            missing_models: list[str] = []
+            if not (cm["mom_provider"] and cm["mom_model"]):
+                missing_models.append("Mom")
+            if not (cm["mom_fallback_provider"] and cm["mom_fallback_model"]):
+                missing_models.append("Alt Mom")
+            if not (cm["olymp_provider"] and cm["olymp_model"]):
+                missing_models.append("Olymp")
+
+            if missing_models:
+                sp_mom = (prof_raw.get("superpowers") or {}).get("mom") or {}
+                sp_fb = (prof_raw.get("superpowers") or {}).get("mom_fallback") or {}
+                hint_flags = ""
+                if sp_mom.get("provider") and sp_mom.get("model"):
+                    hint_flags += f" --mom {sp_mom['provider']}/{sp_mom['model']}"
+                    if sp_fb.get("provider") and sp_fb.get("model"):
+                        hint_flags += f" --fallback {sp_fb['provider']}/{sp_fb['model']}"
+                cmd_lines = f"         {prefix} calling-mom setup"
+                if hint_flags:
+                    cmd_lines += f"\n         # Or pre-fill from superpowers.mom:\n         {prefix} calling-mom setup{hint_flags}"
+                notes.append(
+                    f"[WARN] Plugin 'calling-mom' is installed on '{target_profile}' but missing model configuration for: "
+                    f"{', '.join(missing_models)}.\n"
+                    f"       Configure it with:\n"
+                    f"{cmd_lines}"
+                )
+
+    if notes:
+        say("\nRecommendations & Health Check (no other profiles were modified):")
+        for item in notes:
+            say(f"  {item}")
 
 
 def run_setup(
@@ -815,32 +616,24 @@ def run_setup(
             interactive = bool(sys.stdin.isatty() and sys.stdout.isatty())
 
     try:
-        target_profiles = _resolve_target_profiles(args, interactive=interactive, ask=ask, say=say)
-        if not target_profiles:
-            say("No profiles selected; no changes written.")
-            return 0
+        target_profile = _resolve_target_profile(interactive=interactive, ask=ask, say=say)
+        prof_raw = dict(_hermes.load_profile_config(target_profile) or {})
+        sp_cur = config.load_superpowers_config(prof_raw)
+        cm_routes = config.read_calling_mom_routes(prof_raw)
 
-        baseline_profile = target_profiles[0]
-        baseline_raw = dict(_hermes.load_profile_config(baseline_profile) or {})
-        sp_cur = config.load_superpowers_config(baseline_raw)
-        cm_routes = config.read_calling_mom_routes(baseline_raw)
-
-        # Track updates to apply across all target profiles (None = untouched key, _UNSET = remove key)
         _UNSET = object()
         sp_updates: dict[str, Any] = {}
-        providers: list[dict[str, Any]] = []
-        use_menu = False
 
         if interactive:
-            say(f"\nSuperpowers setup -> target profile(s): {', '.join(target_profiles)}")
+            say(f"\nSuperpowers setup -> profile: {target_profile}")
             say(
                 "Note: Mom / Alt Mom chosen here are used for code-review failures only "
                 "(1st-failure advice & 2nd-failure takeover) and do NOT modify calling_mom's config."
             )
-            say("Choose 'Inherit from calling-mom' to reuse each profile's existing calling_mom Mom model.\n")
+            say("Choose 'Inherit from calling-mom' to reuse this profile's existing calling_mom Mom model.\n")
 
-            with _hermes.scope_profile(baseline_profile):
-                providers = _hermes.list_providers(baseline_raw)
+            with _hermes.scope_profile(target_profile):
+                providers = _hermes.list_providers(prof_raw)
             use_menu = bool(ask is input and _hermes.has_menu())
 
             cur_sp_mom = sp_cur.get("mom") or {}
@@ -948,112 +741,38 @@ def run_setup(
         say(f"Setup error: {exc}")
         return 1
 
-    saved_summaries: list[str] = []
-    not_enabled_profiles: list[str] = []
-    for prof in target_profiles:
-        prof_raw = dict(_hermes.load_profile_config(prof) or {})
-        if sp_updates:
-            prof_sp = dict(prof_raw.get("superpowers") or {}) if isinstance(prof_raw.get("superpowers"), dict) else {}
-            for k, v in sp_updates.items():
-                if v is _UNSET:
-                    prof_sp.pop(k, None)
-                else:
-                    prof_sp[k] = v
-            prof_raw["superpowers"] = prof_sp
-
-        eff = config.resolve_effective_mom_routes(prof_raw)
-        routes_to_allow: list[tuple[str, str]] = []
-        if eff["mom_provider"] and eff["mom_model"]:
-            routes_to_allow.append((eff["mom_provider"], eff["mom_model"]))
-        if eff["mom_fallback_provider"] and eff["mom_fallback_model"]:
-            routes_to_allow.append((eff["mom_fallback_provider"], eff["mom_fallback_model"]))
-
-        if not routes_to_allow and not interactive and not (args is not None and _has_explicit_flags(args)):
-            say(
-                f"Profile '{prof}': no Mom provider/model configured yet. "
-                "Run `hermes superpowers setup` interactively or `hermes calling-mom setup` first."
-            )
-            return 1
-
-        if routes_to_allow:
-            _sync_llm_allowlist(prof_raw, routes_to_allow)
-        _hermes.save_profile_config(prof_raw, profile=prof)
-        enabled_list = ((prof_raw.get("plugins") or {}).get("enabled")) or []
-        if not (isinstance(enabled_list, list) and "superpowers" in enabled_list):
-            not_enabled_profiles.append(prof)
-        summary_routes = ", ".join(f"{p}/{m}" for p, m in routes_to_allow) if routes_to_allow else "(none)"
-        saved_summaries.append(f"{prof} [{summary_routes}]")
-
-    say(f"Saved Superpowers config for {len(saved_summaries)} profile(s): {'; '.join(saved_summaries)}.")
-    if interactive:
-        missing_sp = [p for p in target_profiles if not _hermes.plugin_installed("superpowers", profile=p)]
-        if missing_sp:
-            say(f"\nPlugin 'superpowers' is not installed on: {', '.join(missing_sp)}.")
-            try:
-                if _prompt_bool(f"Install & enable 'superpowers' on {', '.join(missing_sp)} now?", True, ask):
-                    for prof in missing_sp:
-                        ok = _hermes.install_plugin(_SUPERPOWERS_REPO, profile=prof)
-                        if ok:
-                            if prof in not_enabled_profiles:
-                                not_enabled_profiles.remove(prof)
-                        else:
-                            prefix = "hermes" if prof == "default" else f"hermes -p {prof}"
-                            say(
-                                f"[WARN] Could not auto-install 'superpowers' on '{prof}' — skipping. "
-                                f"Install manually: {prefix} plugins install {_SUPERPOWERS_REPO}"
-                            )
-            except SetupCancelled:
-                say("\nSkipped installing superpowers on target profile(s).")
-
-        for prof in not_enabled_profiles:
-            prefix = "hermes" if prof == "default" else f"hermes -p {prof}"
-            if _hermes.plugin_installed("superpowers", profile=prof):
-                say(f"  Tip: enable the plugin on '{prof}' with: {prefix} plugins enable superpowers")
+    if sp_updates:
+        prof_sp = dict(prof_raw.get("superpowers") or {}) if isinstance(prof_raw.get("superpowers"), dict) else {}
+        for k, v in sp_updates.items():
+            if v is _UNSET:
+                prof_sp.pop(k, None)
             else:
-                say(f"  Tip: install & enable superpowers on '{prof}' with: {prefix} plugins install {_SUPERPOWERS_REPO}")
+                prof_sp[k] = v
+        prof_raw["superpowers"] = prof_sp
 
-    # Effective Mom / Alt Mom defaults from superpowers.mom (falling back to effective route)
-    updated_baseline = dict(_hermes.load_profile_config(baseline_profile) or {})
-    eff_baseline = config.resolve_effective_mom_routes(updated_baseline)
-    default_mom = (
-        (eff_baseline["mom_provider"], eff_baseline["mom_model"])
-        if (eff_baseline["mom_provider"] and eff_baseline["mom_model"])
-        else None
-    )
-    default_fallback = (
-        (eff_baseline["mom_fallback_provider"], eff_baseline["mom_fallback_model"])
-        if (eff_baseline["mom_fallback_provider"] and eff_baseline["mom_fallback_model"])
-        else None
-    )
-    reviewer_name = eff_baseline["reviewer_profile"] or "reviewer"
+    eff = config.resolve_effective_mom_routes(prof_raw)
+    routes_to_allow: list[tuple[str, str]] = []
+    if eff["mom_provider"] and eff["mom_model"]:
+        routes_to_allow.append((eff["mom_provider"], eff["mom_model"]))
+    if eff["mom_fallback_provider"] and eff["mom_fallback_model"]:
+        routes_to_allow.append((eff["mom_fallback_provider"], eff["mom_fallback_model"]))
 
-    try:
-        _setup_missing_reviewer_profile(
-            reviewer_name,
-            baseline_profile=baseline_profile,
-            providers=providers,
-            default_mom=default_mom,
-            reviewer_model_flag=getattr(args, "reviewer_model", None) if args is not None else None,
-            create_flag=bool(getattr(args, "create_reviewer", False)) if args is not None else False,
-            interactive=interactive,
-            ask=ask,
-            say=say,
-            use_menu=use_menu,
+    if not routes_to_allow and not interactive and not (args is not None and _has_explicit_flags(args)):
+        say(
+            f"Profile '{target_profile}': no Mom provider/model configured yet. "
+            "Run `hermes superpowers setup` interactively or `hermes calling-mom setup` first."
         )
-        _setup_calling_mom_step(
-            target_profiles,
-            reviewer_profiles={reviewer_name},
-            default_mom=default_mom,
-            default_fallback=default_fallback,
-            interactive=interactive,
-            ask=ask,
-            say=say,
-        )
-    except SetupCancelled:
-        say("\nOptional follow-up step cancelled (Superpowers config already saved).")
-    except ValueError as exc:
-        say(f"Setup error: {exc}")
         return 1
+
+    if routes_to_allow:
+        _sync_llm_allowlist(prof_raw, routes_to_allow)
+    _hermes.save_profile_config(prof_raw, profile=target_profile)
+
+    summary_routes = ", ".join(f"{p}/{m}" for p, m in routes_to_allow) if routes_to_allow else "(none)"
+    say(f"Saved Superpowers config for profile '{target_profile}' (LLM allowlist: {summary_routes}).")
+
+    if interactive:
+        _print_setup_recommendations(target_profile, prof_raw, eff, say=say)
 
     return 0
 

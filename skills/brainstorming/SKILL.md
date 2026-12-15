@@ -16,7 +16,7 @@ Find out what your human partner actually wants and why before anything gets bui
 2. **Recall Durable Context from Mnemosyne (if available):**
    - Query Mnemosyne for existing project conventions, architectural rulings, and past lessons relevant to this topic before asking questions.
 3. **Codebase Recon (Interactive Chat):**
-   - Inspect existing files first. For broad exploration or parallel read-only recon, use `delegate_task` (leveraging `advanced-delegation`'s configured model/profile routes if active). Never ask what the codebase already answers.
+   - Inspect existing files first. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
 
 ## Step 1: Iterative Q&A and Continuous `IDEA.MD` Maintenance
 
@@ -32,7 +32,7 @@ Once intent is clear, present 2-3 concrete architectural approaches in a dedicat
 ## Step 3: Write the Design Spec & Run `builder-check`
 
 1. Save the design specification to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` (or the user's preferred path) covering: Intent/Why, Goals/Non-Goals/Anti-Goals, Constraints, Approaches Considered, Detailed Design, and What Is Left to the Builder.
-2. Dispatch a fresh read-only subagent (`delegate_task`, using an appropriate `advanced-delegation` route if configured) with `builder-check-prompt.md` from this directory to audit the spec for gaps.
+2. Dispatch a fresh read-only subagent (`delegate_task`) with `builder-check-prompt.md` from this directory to audit the spec for gaps.
 3. Resolve minor calls yourself (labeled clearly as builder calls), ask the human only for truly open decisions, update the spec, and present it for explicit approval.
 4. **Store High-Signal Decisions in Mnemosyne:** Record concise, durable architectural rulings and constraints settled here (never routine Q&A chatter).
 
