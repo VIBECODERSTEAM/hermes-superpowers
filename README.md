@@ -34,27 +34,17 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 # 1. Install plugin from GitHub
 hermes plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers
 
-# 2. Configure Calling Mom (Mom / Olymp models) if not already set
-hermes calling-mom setup
-
-# 3. Create the shared independent reviewer profile (used by calling-mom for `[review]` cards)
-#    Skip if you already have a `reviewer` profile or pointed `calling_mom.review.reviewer` at an existing strong profile.
-hermes profile create reviewer --clone-from <your-profile> --no-alias
-hermes -p reviewer config set model.default <strong-model> --force
-hermes -p reviewer config set model.provider <provider> --force
-# If cloned from a local-model profile, remove inherited local endpoint settings:
-#   model.base_url, model.api_key, model.api_mode
-# Disable calling-mom on the reviewer profile so it does not supervise itself:
-hermes -p reviewer plugins disable calling-mom
-
-# 4. Run interactive Superpowers setup
-#    Without `-p`, shows a checkbox menu to pick which Hermes profiles to configure,
-#    then lets you pick Mom / Alt Mom provider+model, review thresholds, and grants LLM permissions.
+# 2. Run the interactive Superpowers setup wizard:
+#    - Without `-p`, opens a checkbox menu to pick which Hermes profiles to configure
+#    - Picks review-failure Mom / Alt Mom models (or inherits from calling-mom) + settings
+#    - Grants plugins.entries.superpowers.llm access
+#    - Offers to create a clean `reviewer` profile (no cloning; enables superpowers, disables calling-mom) if missing
+#    - Checks if `calling-mom` is installed and offers to install & tune it using your superpowers.mom defaults
 hermes superpowers setup
 # Or target a single profile directly (skips the profile checklist):
 # hermes -p <your-profile> superpowers setup
 
-# 5. Verify installation
+# 3. Verify installation
 hermes superpowers doctor
 hermes superpowers status
 ```

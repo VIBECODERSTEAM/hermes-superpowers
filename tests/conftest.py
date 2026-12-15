@@ -572,6 +572,7 @@ def fake_hermes_env(monkeypatch, tmp_path, fake_kanban_db, sample_config):
 
     monkeypatch.setattr(_hermes, "save_config", _save)
     monkeypatch.setattr(_hermes, "profile_exists", lambda name: name in profiles)
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug in {"superpowers", "calling-mom"})
     monkeypatch.setattr(_hermes, "hermes_data_dir", lambda: tmp_path)
 
     return SimpleNamespace(

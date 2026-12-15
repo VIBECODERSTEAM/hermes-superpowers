@@ -450,3 +450,143 @@ def save_profile_config(cfg: dict[str, Any], profile: str | None = None) -> None
     """Save config.yaml for a specific Hermes profile (or the active profile when None)."""
     with scope_profile(profile):
         save_config(cfg)
+
+
+def create_profile(name: str, *, no_alias: bool = True, seed_model: bool = False) -> Path:
+    """Create a clean, non-cloned Hermes profile via Hermes's official profile manager."""
+    from hermes_cli.profiles import create_profile as _create
+
+    return Path(_create(name, no_alias=no_alias, seed_model=seed_model))
+
+
+def plugin_installed(slug: str, *, profile: str | None = None) -> bool:
+    """Check whether directory plugin ``slug`` is installed in Hermes."""
+    clean = str(slug or "").strip()
+    if not clean:
+        return False
+    candidates: list[Path] = []
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        candidates.append(Path(get_default_hermes_root()) / "plugins" / clean / "plugin.yaml")
+    except Exception:
+        candidates.append(Path.home() / ".hermes" / "plugins" / clean / "plugin.yaml")
+    if profile:
+        try:
+            from hermes_cli.profiles import get_profile_dir
+
+            candidates.append(Path(get_profile_dir(profile)) / "plugins" / clean / "plugin.yaml")
+        except Exception:
+            pass
+    return any(p.is_file() for p in candidates)
+
+
+def enable_plugin(slug: str, *, profile: str | None = None) -> bool:
+    """Enable plugin ``slug`` on ``profile`` via Hermes's native plugins CLI (with config fallback)."""
+    try:
+        from hermes_cli.plugins_cmd import cmd_enable
+
+        with scope_profile(profile):
+            cmd_enable(slug)
+        return True
+    except SystemExit as exc:
+        return exc.code in (0, None)
+    except Exception:
+        try:
+            cfg = dict(load_profile_config(profile) or {})
+            plugins = dict(cfg.get("plugins") or {})
+            enabled = list(plugins.get("enabled") or [])
+            if slug not in enabled:
+                enabled.append(slug)
+            disabled = [p for p in (plugins.get("disabled") or []) if p != slug]
+            plugins["enabled"] = enabled
+            if disabled:
+                plugins["disabled"] = disabled
+            else:
+                plugins.pop("disabled", None)
+            cfg["plugins"] = plugins
+            save_profile_config(cfg, profile=profile)
+            return True
+        except Exception as exc:
+            logger.warning("superpowers: enable_plugin(%s, profile=%s) failed: %s", slug, profile, exc)
+            return False
+
+
+def disable_plugin(slug: str, *, profile: str | None = None) -> bool:
+    """Disable plugin ``slug`` on ``profile`` via Hermes's native plugins CLI (with config fallback)."""
+    try:
+        from hermes_cli.plugins_cmd import cmd_disable
+
+        with scope_profile(profile):
+            cmd_disable(slug)
+        return True
+    except SystemExit as exc:
+        return exc.code in (0, None)
+    except Exception:
+        try:
+            cfg = dict(load_profile_config(profile) or {})
+            plugins = dict(cfg.get("plugins") or {})
+            enabled = [p for p in (plugins.get("enabled") or []) if p != slug]
+            disabled = list(plugins.get("disabled") or [])
+            if slug not in disabled:
+                disabled.append(slug)
+            plugins["enabled"] = enabled
+            plugins["disabled"] = disabled
+            cfg["plugins"] = plugins
+            save_profile_config(cfg, profile=profile)
+            return True
+        except Exception as exc:
+            logger.warning("superpowers: disable_plugin(%s, profile=%s) failed: %s", slug, profile, exc)
+            return False
+
+
+def install_plugin(source: str, *, profile: str | None = None) -> bool:
+    """Install a Hermes plugin in-process via Hermes's native installer (runs scan + consent)."""
+    try:
+        from hermes_cli.plugins_cmd import cmd_install
+
+        with scope_profile(profile):
+            cmd_install(source, force=False, enable=True)
+        return True
+    except SystemExit as exc:
+        return exc.code in (0, None)
+    except Exception as exc:
+        logger.warning("superpowers: install_plugin(%s) failed: %s", source, exc)
+        return False
+
+
+def run_calling_mom_setup(
+    profile: str,
+    *,
+    mom: tuple[str, str] | None = None,
+    fallback: tuple[str, str] | None = None,
+    interactive: bool = False,
+) -> bool:
+    """Invoke ``calling-mom``'s own ``setup`` subcommand in-process scoped to ``profile``."""
+    try:
+        import argparse
+        from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+        with scope_profile(profile):
+            discover_plugins(force=True)
+            mgr = get_plugin_manager()
+            cmd_info = mgr._cli_commands.get("calling-mom")
+            if not cmd_info or not callable(cmd_info.get("handler_fn")):
+                return False
+            parser = argparse.ArgumentParser(prog="hermes calling-mom")
+            if callable(cmd_info.get("setup_fn")):
+                cmd_info["setup_fn"](parser)
+            argv = ["setup"]
+            if not interactive and mom and all(mom):
+                argv.extend(["--mom", f"{mom[0]}/{mom[1]}"])
+                if fallback and all(fallback):
+                    argv.extend(["--fallback", f"{fallback[0]}/{fallback[1]}"])
+                argv.append("--yes")
+            parsed = parser.parse_args(argv)
+            rc = cmd_info["handler_fn"](parsed)
+            return rc in (0, None)
+    except SystemExit as exc:
+        return exc.code in (0, None)
+    except Exception as exc:
+        logger.warning("superpowers: run_calling_mom_setup(%s) failed: %s", profile, exc)
+        return False
