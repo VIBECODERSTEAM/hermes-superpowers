@@ -79,6 +79,20 @@ def test_shared_worktree_chains_all_tasks_strictly_sequentially_with_independent
     assert "verify: pytest -q" in final_task.body
 
 
+def test_final_review_body_interpolates_custom_reviewer_profile_name(fake_hermes_env, tmp_path):
+    import tools
+
+    fake_hermes_env.config["calling_mom"]["review"]["reviewer"] = "sec-auditor"
+    fake_hermes_env.profiles.add("sec-auditor")
+    wt = _make_worktree(tmp_path)
+    res = json.loads(tools.handle_publish_plan(_base_payload(tmp_path, wt)))
+    assert res["ok"] is True
+    conn = fake_hermes_env.db.connection("default")
+    final_task = fake_hermes_env.db.get_task(conn, res["final_review_id"])
+    assert "(`sec-auditor`)" in final_task.body
+    assert "(`reviewer`)" not in final_task.body
+
+
 def test_isolated_worktree_mode_is_cleanly_rejected_in_v1_with_zero_orphan_cards(fake_hermes_env, tmp_path):
     import tools
 

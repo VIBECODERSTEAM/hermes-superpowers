@@ -497,7 +497,7 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 "## Whole-Branch Verification Steps",
                 "1. Run the complete test suite across the shared worktree and confirm 0 failures.",
                 "2. Inspect `git log` and `git diff` across all plan commits against the Design Spec and Implementation Plan.",
-                "3. Call `kanban_complete` with the full-suite test output and whole-branch summary; `calling-mom` will enforce `verify:` and redirect this card to the independent reviewer profile (`reviewer`) for final whole-branch sign-off.",
+                f"3. Call `kanban_complete` with the full-suite test output and whole-branch summary; `calling-mom` will enforce `verify:` and redirect this card to the independent reviewer profile (`{reviewer}`) for final whole-branch sign-off.",
                 "4. Do NOT merge, push, open a PR, or delete the worktree — the human decides in the next card.",
             ]
             if full_test_command:

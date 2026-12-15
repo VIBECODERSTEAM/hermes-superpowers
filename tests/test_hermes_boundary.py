@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_no_other_module_imports_hermes_internals():
-    forbidden = ("hermes_cli", "agent")
+    forbidden = ("hermes_cli", "agent", "hermes_constants")
     violations: list[str] = []
     for py_file in sorted(ROOT.glob("*.py")):
         if py_file.name == "_hermes.py":

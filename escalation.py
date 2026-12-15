@@ -330,7 +330,7 @@ def request_mom_first_review_advice(
         daemon=True,
     )
     t.start()
-    finished = done_event.wait(timeout=max(0.01, float(wait_s)))
+    finished = done_event.wait(timeout=max(0.0, float(wait_s)))
     latest = state.get_advisory(key) or rec
     status = latest.get("status")
     if finished and status == "completed":
@@ -357,6 +357,7 @@ def process_card_escalation(
     *,
     board: str | None = None,
     in_hook: bool = True,
+    max_wait_s: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate and apply Superpowers' review-failure escalation ladder for one card."""
     task = _hermes.get_task(conn, task_id)
@@ -407,6 +408,8 @@ def process_card_escalation(
 
         timeout_s = float(sp_cfg["mom_advice_timeout_s"])
         wait_s = _hermes.effective_hook_timeout(timeout_s, in_hook=in_hook, raw_config=raw_cfg)
+        if max_wait_s is not None:
+            wait_s = max(0.0, min(wait_s, float(max_wait_s)))
         outcome = request_mom_first_review_advice(
             ctx,
             task,
@@ -481,12 +484,14 @@ def _record_timeout_note_once(conn: Any, task_id: str, rev_id: int, timeout_s: f
 
 
 def enforce_human_decision_cards(conn: Any, *, board: str | None = None) -> list[str]:
-    """Ensure [Decision] [human] [local-only] cards remain safely held in blocked (needs_input) once Final Review passes."""
+    """Ensure [Decision] human cards remain safely held in blocked (needs_input) once Final Review passes."""
     held: list[str] = []
     ready_marker = "[superpowers/decision-ready]"
+    routes = config.read_calling_mom_routes()
+    human_marker = (routes.get("human_marker") or "[human]").lower()
     for task in _hermes.list_tasks(conn):
         title = task.title or ""
-        if "[Decision]" not in title or "[human]" not in title.lower():
+        if "[Decision]" not in title or human_marker not in title.lower():
             continue
         if task.status in {"done", "archived"}:
             continue
@@ -535,10 +540,19 @@ def on_dispatch_tick(ctx: Any, board: str | None = None, **_: Any) -> None:
     if not _hermes.has_kanban_db():
         return
     try:
+        raw_cfg = _hermes.load_config()
+        sp_cfg = config.load_superpowers_config(raw_cfg)
+        tick_budget = _hermes.effective_hook_timeout(
+            float(sp_cfg["mom_advice_timeout_s"]), in_hook=True, raw_config=raw_cfg
+        )
+        tick_deadline = time.monotonic() + tick_budget
         with _hermes.connect_board(board) as conn:
             enforce_human_decision_cards(conn, board=board)
             for task in _hermes.list_tasks(conn, status="ready"):
-                process_card_escalation(ctx, conn, task.id, board=board, in_hook=True)
+                remaining = max(0.0, tick_deadline - time.monotonic())
+                process_card_escalation(
+                    ctx, conn, task.id, board=board, in_hook=True, max_wait_s=remaining
+                )
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: on_dispatch_tick failed on %s: %s", board, exc)
 

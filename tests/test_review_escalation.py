@@ -411,3 +411,95 @@ def test_calling_mom_automated_unblock_with_intervening_comment_does_not_reset_b
         reviewer_profile="reviewer",
     )
     assert info2["active_rejections"] == 0
+
+
+def test_dispatch_tick_shares_single_hook_budget_across_multiple_ready_cards(fake_hermes_env, mock_ctx):
+    import escalation
+
+    # hook_budget=0.6s -> single shared tick slice = 0.35 * 0.6 = 0.21s; 3 slow cards must NOT take 3x (~0.63s)
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 5.0
+    fake_hermes_env.config["plugins"]["hook_callback_timeout"] = 0.6
+    conn = fake_hermes_env.db.connection("default")
+    for i in range(3):
+        _, tid = _create_impl_card(fake_hermes_env, title=f"[plan:p] [Task {i+1}/3] Slow {i} [review]")
+        fake_hermes_env.db.request_changes(conn, tid, reason=f"Reject {i}")
+
+    def _slow(**kwargs):
+        time.sleep(2.0)
+        return SimpleNamespace(text="late", model="m", usage=SimpleNamespace(input_tokens=1, output_tokens=1, cost_usd=0.0))
+
+    mock_ctx.llm.handler = _slow
+    t0 = time.monotonic()
+    escalation.on_dispatch_tick(mock_ctx, board="default")
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.40, f"on_dispatch_tick exceeded shared hook budget ({elapsed:.3f}s)"
+
+
+def test_enforce_human_decision_cards_uses_configured_human_marker(fake_hermes_env):
+    import escalation
+
+    fake_hermes_env.config["calling_mom"]["human_marker"] = "[owner]"
+    conn = fake_hermes_env.db.connection("default")
+    final_id = fake_hermes_env.db.create_task(
+        conn, title="[plan:p2] [Final Review] Review [crit] [review]", body="Review", assignee="coder"
+    )
+    dec_id = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:p2] [Decision] [owner] [local-only] Choose Branch Action",
+        body="Choose",
+        assignee=None,
+        parents=[final_id],
+        initial_status="blocked",
+    )
+    fake_hermes_env.db.block_task(conn, dec_id, reason="waiting", kind="needs_input")
+    fake_hermes_env.db.complete_task(conn, final_id, summary="clean")
+
+    held = escalation.enforce_human_decision_cards(conn, board="default")
+    assert dec_id in held
+
+
+def test_concurrent_tick_claim_and_pre_tool_invoke_mom_strictly_once(fake_hermes_env, mock_ctx, monkeypatch):
+    import escalation
+
+    fake_hermes_env.config["superpowers"]["mom_advice_timeout_s"] = 3.0
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:conc] [Task 1/1] Barrier [review]")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Concurrent race test")
+
+    def _brief_delay(**kwargs):
+        time.sleep(0.12)
+        return SimpleNamespace(
+            text="Fix concurrency race.",
+            model="deepseek/deepseek-v4.1-flash",
+            usage=SimpleNamespace(input_tokens=50, output_tokens=20, cost_usd=0.001),
+        )
+
+    mock_ctx.llm.handler = _brief_delay
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    barrier = threading.Barrier(3)
+    errors: list[Exception] = []
+
+    def _run(fn):
+        try:
+            barrier.wait(timeout=2.0)
+            fn()
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=_run, args=(lambda: escalation.on_dispatch_tick(mock_ctx, board="default"),)),
+        threading.Thread(target=_run, args=(lambda: escalation.on_task_claimed(mock_ctx, task_id=tid, board="default"),)),
+        threading.Thread(target=_run, args=(lambda: escalation.on_pre_tool(mock_ctx, tool_name="kanban_show", args={}),)),
+    ]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=5.0)
+
+    assert errors == []
+    assert len(mock_ctx.llm.calls) == 1
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    advice_comments = [c for c in comments if "[superpowers/mom-advice:rev-" in c.body]
+    assert len(advice_comments) == 1
