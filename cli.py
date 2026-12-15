@@ -509,8 +509,8 @@ def _sync_llm_allowlist(raw: dict[str, Any], routes_to_allow: list[tuple[str, st
 
 
 def _format_cmd_block(heading: str, commands: list[str]) -> str:
-    indented = "\n".join(f"         {cmd}" for cmd in commands)
-    return f"       {heading}\n\n{indented}"
+    indented = "\n".join(f"           {cmd}" for cmd in commands)
+    return f"         {heading}\n\n{indented}"
 
 
 def _print_setup_recommendations(
@@ -648,7 +648,7 @@ def _print_setup_recommendations(
     if notes:
         say("\nRecommendations & Health Check (no other profiles were modified):")
         for item in notes:
-            say(f"  {item}")
+            say(f"  {item}\n")
 
 
 def run_setup(

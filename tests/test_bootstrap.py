@@ -485,6 +485,9 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     assert "hermes -p reviewer config set memory.provider mnemosyne" in output
     assert "hermes -p reviewer plugins remove calling-mom" in output
     assert "#" not in output
+    # Blank line separates each recommendation command block from the next [TIP]/[WARN]
+    assert "\n\n  [TIP]" in output
+    assert "\n\n  [WARN]" in output
 
 
 def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_hermes_env, monkeypatch):
