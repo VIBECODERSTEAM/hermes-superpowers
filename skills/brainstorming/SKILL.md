@@ -7,16 +7,22 @@ description: "Use before any creative work - creating features, building compone
 
 Find out what your human partner actually wants and why before anything gets built. Brainstorming and planning ALWAYS run interactively in the current Hermes chat session — NEVER ask where brainstorming or planning should live, and NEVER move them to autonomous Kanban worker cards.
 
-## Step 0: Project Board, Protected Brainstorming Card, `IDEA.MD`, and Mnemosyne Recall
+## Step 0: Workspace & Git Preflight, Project Board, Brainstorming Card, and Recon
 
-1. **Ensure Project Board & Protected Brainstorming Card exist:**
-   - First check/ensure the Kanban dashboard has a board for this project (auto-created with the project name if missing) and whether an active `[brainstorming]` card already exists.
+1. **Workspace & Git Repository Preflight (Required Before Brainstorming):**
+   - Superpowers' shared git worktree (`using-git-worktrees`) and Kanban pipeline require a valid git repository with at least one commit.
+   - Run a quick non-destructive check in `<project root>`: confirm it is a git repository (`git rev-parse --is-inside-work-tree`), has an existing `HEAD` commit (`git rev-parse --verify HEAD`), and inspect the active branch, `git status --short`, and configured remotes (`git remote -v`).
+   - **If already a git repo linked to the expected remote:** note the branch and remote in one line and proceed immediately.
+   - **If git is not initialized, has no initial commit, or is missing/mismatched from the user's remote repository:** pause and set it up with your human partner's confirmation first (e.g., initialize repo, attach `origin <url>`, verify `.gitignore` including whether to ignore `.superpowers/`, create baseline commit). **Never** push, force-push, or overwrite remote history without explicit approval.
+2. **Ensure Project Board & Protected Brainstorming Card exist:**
+   - Check/ensure the Kanban dashboard has a board for this project (auto-created with the project name if missing) and whether an active `[brainstorming]` card already exists.
    - If `using-superpowers` already created or reused the Brainstorming card in this session, reuse its `task_id`, `board`, and `idea_path`.
    - Otherwise call `superpowers_brainstorm_card(action="start", topic="<short topic>", project_dir="<project root>", summary="<initial understanding>")` — it automatically ensures the project board exists and either reuses an active `[brainstorming]` card or creates the first protected `[brainstorming] [human] [local-only]` card (`assignee=None`, `blocked/needs_input`) linked to `<project>/.superpowers/attachments/IDEA.MD`.
-2. **Recall Durable Context from Mnemosyne (if available):**
+3. **Recall Durable Context from Mnemosyne (if available):**
    - Query Mnemosyne for existing project conventions, architectural rulings, and past lessons relevant to this topic before asking questions.
-3. **Codebase Recon (Interactive Chat):**
-   - Inspect existing files first. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
+4. **Codebase Recon (Interactive Chat):**
+   - Inspect existing files, git history, and any existing test suite first. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
+   - On existing/brownfield codebases, compare what is already built against the user's brief and note what to keep, fix, delete & recode cleanly, or build fresh.
 
 ## Step 1: Iterative Q&A and Continuous `IDEA.MD` Maintenance
 
