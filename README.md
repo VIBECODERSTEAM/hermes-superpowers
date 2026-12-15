@@ -75,6 +75,25 @@ superpowers:
   mom_failures_after_advice_before_human: 2
 ```
 
+## Contributors
+
+<table>
+  <tr>
+    <td align="center" width="160">
+      <a href="https://github.com/Slav2">
+        <img src="https://github.com/Slav2.png?size=96" width="64" height="64" alt="Slav2" /><br />
+        <sub><b>Slav2</b></sub>
+      </a>
+    </td>
+    <td align="center" width="160">
+      <a href="https://antigravity.google">
+        <img src="assets/antigravity-icon.svg" width="64" height="64" alt="Google Antigravity" /><br />
+        <sub><b>Antigravity</b></sub>
+      </a>
+    </td>
+  </tr>
+</table>
+
 ## License
 
 Licensed under the [MIT License](LICENSE). Original upstream project: [obra/superpowers](https://github.com/obra/superpowers).
