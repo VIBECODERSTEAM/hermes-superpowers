@@ -460,25 +460,25 @@ def create_profile(name: str, *, no_alias: bool = True, seed_model: bool = False
 
 
 def plugin_installed(slug: str, *, profile: str | None = None) -> bool:
-    """Check whether directory plugin ``slug`` is installed in Hermes."""
+    """Check whether directory plugin ``slug`` is installed in ``profile``'s own plugins directory."""
     clean = str(slug or "").strip()
     if not clean:
         return False
-    candidates: list[Path] = []
+    target_profile = (profile or "").strip() or current_profile()
     try:
-        from hermes_constants import get_default_hermes_root
+        from hermes_cli.profiles import get_profile_dir
 
-        candidates.append(Path(get_default_hermes_root()) / "plugins" / clean / "plugin.yaml")
+        base = Path(get_profile_dir(target_profile))
     except Exception:
-        candidates.append(Path.home() / ".hermes" / "plugins" / clean / "plugin.yaml")
-    if profile:
+        if target_profile != "default":
+            return False
         try:
-            from hermes_cli.profiles import get_profile_dir
+            from hermes_constants import get_default_hermes_root
 
-            candidates.append(Path(get_profile_dir(profile)) / "plugins" / clean / "plugin.yaml")
+            base = Path(get_default_hermes_root())
         except Exception:
-            pass
-    return any(p.is_file() for p in candidates)
+            base = Path.home() / ".hermes"
+    return (base / "plugins" / clean / "plugin.yaml").is_file()
 
 
 def enable_plugin(slug: str, *, profile: str | None = None) -> bool:

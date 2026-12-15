@@ -208,3 +208,28 @@ def test_list_providers_refreshes_codex_oauth_and_loads_live_models_when_codex_d
     assert ("get_codex_model_ids", "fresh-codex-jwt", "https://chatgpt.com/backend-api/codex") in calls
     codex_row = next(r for r in rows if r["slug"] == "openai-codex")
     assert codex_row["models"] == ["gpt-6.2-sol", "gpt-6.2-sol-900k", "gpt-6-sol"]
+
+
+def test_plugin_installed_checks_target_profile_dir_without_default_fallback(tmp_path, monkeypatch):
+    import sys
+    import types
+    import _hermes
+
+    default_dir = tmp_path / "default"
+    reviewer_dir = tmp_path / "profiles" / "reviewer"
+    (default_dir / "plugins" / "superpowers").mkdir(parents=True)
+    (default_dir / "plugins" / "superpowers" / "plugin.yaml").write_text("name: superpowers\n", encoding="utf-8")
+    (reviewer_dir / "plugins").mkdir(parents=True)
+
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_pkg.__path__ = []
+    fake_prof = types.ModuleType("hermes_cli.profiles")
+    fake_prof.get_profile_dir = lambda name: default_dir if name == "default" else reviewer_dir
+    fake_const = types.ModuleType("hermes_constants")
+    fake_const.get_default_hermes_root = lambda: default_dir
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.profiles", fake_prof)
+    monkeypatch.setitem(sys.modules, "hermes_constants", fake_const)
+
+    assert _hermes.plugin_installed("superpowers", profile="default") is True
+    assert _hermes.plugin_installed("superpowers", profile="reviewer") is False

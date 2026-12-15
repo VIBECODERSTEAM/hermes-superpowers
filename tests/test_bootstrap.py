@@ -398,8 +398,12 @@ def test_cli_setup_creates_clean_reviewer_profile_when_missing(fake_hermes_env, 
         },
     }
     created: list[tuple] = []
+    installed: list[tuple[str, str | None]] = []
     enabled: list[tuple[str, str]] = []
     disabled: list[tuple[str, str]] = []
+    installed_by_profile: dict[str, set[str]] = {
+        "coder": {"superpowers", "calling-mom"},
+    }
 
     monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
     monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
@@ -415,12 +419,24 @@ def test_cli_setup_creates_clean_reviewer_profile_when_missing(fake_hermes_env, 
         created.append((name, no_alias, seed_model))
         fake_hermes_env.profiles.add(name)
         profile_configs[name] = {}
+        installed_by_profile[name] = set()  # clean profile starts with empty plugins/
         return fake_hermes_env.tmp_path / name
 
+    def _fake_install(source, *, profile=None):
+        installed.append((source, profile))
+        if "superpowers" in source:
+            installed_by_profile.setdefault(profile or "default", set()).add("superpowers")
+        return True
+
     monkeypatch.setattr(_hermes, "create_profile", _fake_create)
+    monkeypatch.setattr(_hermes, "install_plugin", _fake_install)
     monkeypatch.setattr(_hermes, "enable_plugin", lambda slug, profile=None: (enabled.append((slug, profile or "default")), True)[1])
     monkeypatch.setattr(_hermes, "disable_plugin", lambda slug, profile=None: (disabled.append((slug, profile or "default")), True)[1])
-    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: True)
+    monkeypatch.setattr(
+        _hermes,
+        "plugin_installed",
+        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
+    )
 
     providers = [
         {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5", "claude-opus-5"]},
@@ -443,8 +459,9 @@ def test_cli_setup_creates_clean_reviewer_profile_when_missing(fake_hermes_env, 
 
     assert created == [("reviewer", True, False)]
     assert profile_configs["reviewer"]["model"] == {"provider": "anthropic", "default": "claude-opus-5"}
-    assert ("superpowers", "reviewer") in enabled
-    assert ("calling-mom", "reviewer") in disabled
+    assert installed == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "reviewer")]
+    # Clean profile does not have calling-mom installed, so disable_plugin must NOT be called (avoids error)
+    assert ("calling-mom", "reviewer") not in disabled
 
 
 def test_cli_setup_prompts_to_install_and_tune_calling_mom_with_superpowers_mom_defaults(fake_hermes_env, monkeypatch):
