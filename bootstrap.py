@@ -23,7 +23,7 @@ MAX_BOOTSTRAP_CHARS = 9_000
 BOOTSTRAP_MARKER = "superpowers:using-superpowers bootstrap for hermes"
 
 _USING_SUPERPOWERS_CMD_RE = re.compile(
-    r"(?im)^\s*/(?:superpowers:)?using-superpowers(?:\s+(.*))?$"
+    r"(?im)^\s*(?:/(?:superpowers:)?|superpowers:)using-superpowers(?:\s+(.*))?$"
 )
 _USING_SUPERPOWERS_HEADER_RE = re.compile(
     r"(?is)<skill[^>]*name=['\"](?:superpowers:)?using-superpowers['\"][^>]*>"
@@ -100,8 +100,9 @@ def _build_chat_bootstrap(skills_dir: str) -> str:
         f'Fallback if namespaced lookup misses: `read_file("{skills_dir}/<skill-name>/SKILL.md")`.',
         "",
         "## Hermes Ecosystem Rules (Chat Controller)",
-        "- **Special Brainstorming Card + IDEA.MD:** Before creative/design work, ensure a protected `[brainstorming] [human] [local-only]` card exists via `superpowers_brainstorm_card`, keep `IDEA.MD` updated on every Q&A turn, and mark it `done` once spec & plan are approved.",
-        "- **Kanban Plan Factory:** After plan approval, create ONE shared git worktree (`superpowers:using-git-worktrees`) and publish strictly sequential cards via `superpowers_publish_plan` (`superpowers:kanban-driven-development`).",
+        "- **Interactive Stages ALWAYS Happen in This Chat Session:** Brainstorming, design/spec review, planning, and final branch decision ALWAYS take place interactively with the human right here in chat. NEVER ask where brainstorming or planning should live, and NEVER propose autonomous planner cards.",
+        "- **Project Board + Per-Stage Milestone Cards (`superpowers_brainstorm_card`):** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (reused if open, created if missing) linked to `IDEA.MD`. Keep `IDEA.MD` updated on every Q&A turn. When brainstorming/design is approved, mark `[brainstorming]` `done` — this automatically opens a new protected `[planning] [human] [local-only]` milestone card so you continue the planning interview in chat. Chat milestone cards only show progress & file links; workers and `calling-mom` never process them.",
+        "- **Kanban Plan Factory:** After plan approval, create ONE shared git worktree (`superpowers:using-git-worktrees`) and publish strictly sequential cards via `superpowers_publish_plan` (`superpowers:kanban-driven-development`), which also marks the `[planning]` milestone card `done`.",
         "- **Mnemosyne (Continuous, High-Signal Only):** Recall relevant architectural decisions, conventions, and past lessons whenever helpful; store ONLY durable knowledge (never routine task progress or execution chatter).",
         "- **Advanced Delegation (Interactive Chat Only):** Use `delegate_task` with configured model/profile routes for interactive research, parallel recon, and spec `builder-check` — never interfere with Kanban workers or Calling Mom.",
         "- **Human Branch Finishing Gate:** Never auto-merge, auto-push, auto-PR, or delete the worktree; wait for the human to choose via `superpowers:finishing-a-development-branch` after Final Whole-Branch Review passes.",
@@ -220,12 +221,19 @@ def make_pre_llm_hook(skills_dir: str):
                 res = tools.start_brainstorm_card(topic=topic)
                 if res.get("ok"):
                     started_sessions.add(sid)
+                    board_verb = "Created" if res.get("board_created") else "Using existing"
+                    card_verb = "Reusing active" if res.get("reused") else "Created"
                     brainstorm_addon = (
                         "\n\n<SUPERPOWERS_BRAINSTORM_SESSION>\n"
-                        f"Created protected Brainstorming Kanban card `{res['task_id']}` on board `{res['board']}` "
+                        f"{board_verb} project board `{res['board']}`. "
+                        f"{card_verb} protected Brainstorming milestone card `{res['task_id']}` "
                         f"(`{res['title']}`) linked to `{res['idea_path']}`.\n"
-                        'Now load `skill_view("superpowers:brainstorming")` immediately, keep `IDEA.MD` updated on '
-                        "every Q&A turn, and call `superpowers_brainstorm_card(action='complete', ...)` once approved.\n"
+                        "Interactive stages (brainstorming, design, planning) ALWAYS happen here in chat — "
+                        "NEVER ask where design or planning should live.\n"
+                        'Load `skill_view("superpowers:brainstorming")` immediately, keep `IDEA.MD` updated on '
+                        "every Q&A turn, and when the design spec is approved call "
+                        "`superpowers_brainstorm_card(action='complete', task_id=..., spec_path=...)` to mark "
+                        "Brainstorming `done` and open the `[planning]` milestone card.\n"
                         "</SUPERPOWERS_BRAINSTORM_SESSION>"
                     )
             except Exception as exc:

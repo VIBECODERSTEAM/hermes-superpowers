@@ -5,9 +5,11 @@ description: Use when you have an approved design spec for a multi-step task, be
 
 # Writing Plans (Hermes-Native)
 
-Write bite-sized, unambiguous implementation plans ready for Hermes Kanban execution (`superpowers:kanban-driven-development`) with strict TDD, `calling-mom` verification (`verify:`), and independent per-card `[review]`.
+Write bite-sized, unambiguous implementation plans interactively in the current Hermes chat session (tracked by a protected `[planning] [human] [local-only]` milestone card — never dispatched to workers or `calling-mom`), ready for Hermes Kanban execution (`superpowers:kanban-driven-development`) with strict TDD, `calling-mom` verification (`verify:`), and independent per-card `[review]`.
 
 **Announce at start:** "I'm using `superpowers:writing-plans` to create the implementation plan."
+
+**Milestone card:** Reuse the `[planning]` card opened when `[brainstorming]` completed (or create one via `superpowers_brainstorm_card(action="start", stage="planning", topic=..., spec_path=...)`). Keep it updated with links to the Design Spec and saved Implementation Plan.
 
 **Save plans to:** `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md` (user preferences override).
 
@@ -48,5 +50,5 @@ Before handing off:
 ## Execution Handoff
 
 Link the saved plan and ask your human partner to confirm it and choose the execution mode:
-- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the Brainstorming card `done`, and publishes strictly sequential `[review]` cards + `[crit] [review]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan`, supervised by `calling-mom`.
-- **Inline (`superpowers:executing-plans`):** Executes sequentially in the current chat session without dispatching Kanban workers.
+- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the `[planning]` milestone card `done` (with Spec & Plan links), and publishes strictly sequential `[review]` cards + `[crit] [review]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan`, supervised by `calling-mom`.
+- **Inline (`superpowers:executing-plans`):** Marks the `[planning]` milestone card `done` and executes sequentially in the current chat session without dispatching Kanban workers.

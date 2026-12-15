@@ -107,6 +107,32 @@ def test_using_superpowers_slash_invocation_auto_creates_brainstorm_card_once_pe
     assert len(fake_hermes_env.db.list_tasks(conn)) == 1
 
 
+def test_namespaced_using_superpowers_without_leading_slash_triggers_brainstorm_card_and_chat_rule(
+    tmp_path, fake_hermes_env, monkeypatch
+):
+    import bootstrap
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.chdir(tmp_path)
+    skills_dir = _stage_minimal_skills(tmp_path)
+    hook = bootstrap.make_pre_llm_hook(str(skills_dir))
+
+    res = hook(
+        session_id="chat-ns",
+        user_message="superpowers:using-superpowers Lets start work on this project",
+        is_first_turn=True,
+        platform="desktop",
+    )
+    assert res is not None
+    ctx_text = res["context"]
+    assert "SUPERPOWERS_BRAINSTORM_SESSION" in ctx_text
+    assert "never ask where" in ctx_text.lower() or "always happen" in ctx_text.lower()
+    conn = fake_hermes_env.db.connection("default")
+    cards = fake_hermes_env.db.list_tasks(conn)
+    assert len(cards) == 1
+    assert "[brainstorming]" in cards[0].title
+
+
 def test_register_wires_skills_tools_hooks_and_does_not_shadow_using_superpowers(
     tmp_path, fake_hermes_env, mock_ctx, monkeypatch
 ):

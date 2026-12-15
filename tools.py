@@ -23,16 +23,26 @@ BRAINSTORM_CARD_SCHEMA: dict[str, Any] = {
         "action": {
             "type": "string",
             "enum": ["start", "update", "complete"],
-            "description": "Lifecycle action for the special protected Brainstorming card.",
+            "description": "Lifecycle action for a protected interactive stage milestone card (brainstorming or planning).",
+        },
+        "stage": {
+            "type": "string",
+            "enum": ["brainstorming", "planning"],
+            "description": "Interactive chat milestone stage (default: 'brainstorming').",
         },
         "topic": {"type": "string", "description": "Short topic title (required for 'start')."},
-        "task_id": {"type": "string", "description": "Existing brainstorming card ID (required for 'update'/'complete')."},
+        "task_id": {"type": "string", "description": "Existing stage card ID (required for 'update'/'complete')."},
+        "parent_task_id": {"type": "string", "description": "Optional parent milestone card ID (e.g. link planning card to brainstorming card)."},
+        "next_stage": {
+            "type": "boolean",
+            "description": "When completing a brainstorming card without plan_path, automatically create the protected [planning] milestone card (default: true).",
+        },
         "project_dir": {"type": "string", "description": "Project root directory (defaults to current working directory)."},
         "idea_path": {"type": "string", "description": "Explicit path for IDEA.MD (defaults to <project_dir>/brainstorming/IDEA.MD)."},
-        "summary": {"type": "string", "description": "Current understanding or final summary of brainstorming decisions."},
+        "summary": {"type": "string", "description": "Current understanding or final summary of stage decisions."},
         "spec_path": {"type": "string", "description": "Path to the approved design specification markdown file."},
         "plan_path": {"type": "string", "description": "Path to the approved implementation plan markdown file."},
-        "board": {"type": "string", "description": "Optional Kanban board slug (defaults to active board)."},
+        "board": {"type": "string", "description": "Optional Kanban board slug (auto-resolves or creates project board if omitted)."},
     },
     "required": ["action"],
 }
@@ -54,6 +64,7 @@ PUBLISH_PLAN_SCHEMA: dict[str, Any] = {
         "assignee": {"type": "string", "description": "Regular Kanban worker profile name (must differ from reviewer profile)."},
         "full_test_command": {"type": "string", "description": "Optional full-suite verify command for the Final Whole-Branch Review card."},
         "brainstorm_task_id": {"type": "string", "description": "Optional Brainstorming card ID to auto-complete with plan links."},
+        "planning_task_id": {"type": "string", "description": "Optional Planning milestone card ID to auto-complete with plan links."},
         "board": {"type": "string", "description": "Optional Kanban board slug."},
         "allow_missing_reviewer": {"type": "boolean", "description": "Test/offline override if reviewer profile is not installed yet."},
         "tasks": {
@@ -118,8 +129,9 @@ def _extract_existing_link(body: str, label: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def _render_brainstorm_body(
+def _render_stage_body(
     *,
+    stage: str,
     idea_link: str,
     project_dir: str,
     summary: str,
@@ -127,13 +139,25 @@ def _render_brainstorm_body(
     plan_link: str = "",
     completed: bool = False,
 ) -> str:
-    status_line = (
-        "Interactive brainstorming completed in Hermes chat. Full brainstorming log and approved artifacts are linked below for human review."
-        if completed
-        else "Interactive brainstorming session running in regular Hermes chat."
-    )
+    stage_norm = "planning" if stage == "planning" else "brainstorming"
+    if stage_norm == "planning":
+        banner = "**SPECIAL PLANNING MILESTONE CARD — DO NOT PROCESS WITH WORKERS OR CALLING MOM**"
+        status_line = (
+            "Interactive planning completed in Hermes chat. Approved spec and implementation plan are linked below."
+            if completed
+            else "Interactive planning session running in regular Hermes chat (human milestone only — not processed by workers)."
+        )
+        default_summary = "_Interactive planning in progress in Hermes chat._"
+    else:
+        banner = "**SPECIAL BRAINSTORMING CARD — DO NOT PROCESS WITH WORKERS OR CALLING MOM**"
+        status_line = (
+            "Interactive brainstorming completed in Hermes chat. Full brainstorming log and approved artifacts are linked below for human review."
+            if completed
+            else "Interactive brainstorming session running in regular Hermes chat (human milestone only — not processed by workers)."
+        )
+        default_summary = "_Brainstorming in progress._"
     lines = [
-        "**SPECIAL BRAINSTORMING CARD — DO NOT PROCESS WITH WORKERS OR CALLING MOM**",
+        banner,
         "Markers: `[human]` `[local-only]`",
         "",
         status_line,
@@ -144,23 +168,47 @@ def _render_brainstorm_body(
         lines.append(f"- **Design Spec:** {spec_link}")
     if plan_link:
         lines.append(f"- **Implementation Plan:** {plan_link}")
-    lines.extend(["", "### Task Understanding & Decisions", summary.strip() or "_Brainstorming in progress._"])
+    lines.extend(["", "### Task Understanding & Decisions", summary.strip() or default_summary])
     return "\n".join(lines) + "\n"
+
+
+def _detect_stage_from_title(title: str | None) -> str:
+    return "planning" if "[planning]" in (title or "").lower() else "brainstorming"
+
+
+def _extract_topic_from_title(title: str | None) -> str:
+    cleaned = re.sub(r"\[[^\]]+\]", "", title or "").strip()
+    return cleaned or "Superpowers Session"
+
+
+def _find_active_stage_card(conn: Any, stage: str) -> Any | None:
+    tag = f"[{stage.lower()}]"
+    for task in _hermes.list_tasks(conn):
+        if task.status in {"done", "archived"}:
+            continue
+        if tag in (task.title or "").lower():
+            return task
+    return None
 
 
 def start_brainstorm_card(
     *,
     topic: str,
+    stage: str = "brainstorming",
     project_dir: str | None = None,
     idea_path: str | None = None,
+    spec_path: str | None = None,
     summary: str = "",
+    parent_task_id: str | None = None,
     board: str | None = None,
 ) -> dict[str, Any]:
-    """Create the special protected Brainstorming card and initialize IDEA.MD."""
+    """Ensure the project Kanban board exists and create (or reuse) a protected chat milestone card."""
+    stage_norm = "planning" if str(stage or "").strip().lower() == "planning" else "brainstorming"
     clean_topic = (topic or "").strip() or "New Superpowers Session"
     sp_cfg = config.load_superpowers_config()
     routes = config.read_calling_mom_routes()
     proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
+    resolved_board, board_created = _hermes.ensure_project_board(proj, explicit_board=board)
     target_idea = (
         Path(idea_path).expanduser().resolve()
         if idea_path
@@ -170,29 +218,53 @@ def start_brainstorm_card(
 
     human_marker = routes["human_marker"] or "[human]"
     local_marker = routes["local_only_marker"] or "[local-only]"
-    title = f"[brainstorming] {human_marker} {local_marker} {clean_topic}"
-    body = _render_brainstorm_body(
+    title = f"[{stage_norm}] {human_marker} {local_marker} {clean_topic}"
+    body = _render_stage_body(
+        stage=stage_norm,
         idea_link=_file_link(str(target_idea)),
         project_dir=str(proj),
         summary=summary,
+        spec_link=_file_link(spec_path) if spec_path else "",
         completed=False,
     )
-    with _hermes.connect_board(board) as conn:
+    block_reason = (
+        "Interactive planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
+        if stage_norm == "planning"
+        else "Interactive brainstorming in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
+    )
+    with _hermes.connect_board(resolved_board) as conn:
+        existing = _find_active_stage_card(conn, stage_norm)
+        if existing is not None:
+            return {
+                "ok": True,
+                "task_id": existing.id,
+                "board": resolved_board,
+                "board_created": board_created,
+                "reused": True,
+                "stage": stage_norm,
+                "idea_path": str(target_idea),
+                "title": existing.title,
+            }
+        parents = [parent_task_id] if parent_task_id else []
         task_id = _hermes.create_card(
             conn,
             title=title,
             body=body,
             assignee=None,
+            parents=parents,
             created_by="user",
             initial_status="blocked",
             block_kind="needs_input",
-            block_reason="Interactive brainstorming in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
-            board=board,
+            block_reason=block_reason,
+            board=resolved_board,
         )
     return {
         "ok": True,
         "task_id": task_id,
-        "board": board or "default",
+        "board": resolved_board,
+        "board_created": board_created,
+        "reused": False,
+        "stage": stage_norm,
         "idea_path": str(target_idea),
         "title": title,
     }
@@ -206,9 +278,12 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
         if action == "start":
             res = start_brainstorm_card(
                 topic=str(args.get("topic") or "New Superpowers Session"),
+                stage=str(args.get("stage") or "brainstorming"),
                 project_dir=args.get("project_dir"),
                 idea_path=args.get("idea_path"),
+                spec_path=args.get("spec_path"),
                 summary=str(args.get("summary") or ""),
+                parent_task_id=args.get("parent_task_id"),
                 board=board,
             )
             return json.dumps(res)
@@ -217,11 +292,16 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
         if not task_id:
             return json.dumps({"ok": False, "error": f"task_id is required for action='{action}'"})
 
-        with _hermes.connect_board(board) as conn:
+        resolved_board = board
+        if resolved_board is None and args.get("project_dir"):
+            resolved_board, _ = _hermes.ensure_project_board(args["project_dir"], explicit_board=None)
+
+        with _hermes.connect_board(resolved_board) as conn:
             task = _hermes.get_task(conn, task_id)
             if task is None:
-                return json.dumps({"ok": False, "error": f"Brainstorming card {task_id!r} not found"})
+                return json.dumps({"ok": False, "error": f"Stage card {task_id!r} not found"})
 
+            stage = _detect_stage_from_title(task.title)
             existing_body = task.body or ""
             idea_link = (
                 _file_link(args["idea_path"])
@@ -243,7 +323,8 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
             summary = str(args.get("summary") or "").strip()
 
             if action == "update":
-                new_body = _render_brainstorm_body(
+                new_body = _render_stage_body(
+                    stage=stage,
                     idea_link=idea_link,
                     project_dir=project_dir,
                     summary=summary,
@@ -256,25 +337,76 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                     _hermes.block_card(
                         conn,
                         task_id,
-                        reason="Interactive brainstorming in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
+                        reason=f"Interactive {stage} in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
                         kind="needs_input",
                     )
-                return json.dumps({"ok": True, "task_id": task_id, "status": "blocked"})
+                return json.dumps({"ok": True, "task_id": task_id, "stage": stage, "status": "blocked"})
 
             if action == "complete":
-                new_body = _render_brainstorm_body(
+                label = "Planning" if stage == "planning" else "Brainstorming"
+                new_body = _render_stage_body(
+                    stage=stage,
                     idea_link=idea_link,
                     project_dir=project_dir,
-                    summary=summary or "Brainstorming finished and approved.",
+                    summary=summary or f"{label} finished and approved.",
                     spec_link=spec_link,
                     plan_link=plan_link,
                     completed=True,
                 )
                 _hermes.update_card(conn, task_id, body=new_body)
-                comment = f"Brainstorming complete. {summary}" if summary else "Brainstorming complete."
+                comment = f"{label} complete. {summary}" if summary else f"{label} complete."
                 _hermes.add_comment(conn, task_id, author="superpowers", body=comment)
                 _hermes.complete_card(conn, task_id, summary=comment)
-                return json.dumps({"ok": True, "task_id": task_id, "status": "done"})
+
+                result: dict[str, Any] = {
+                    "ok": True,
+                    "task_id": task_id,
+                    "stage": stage,
+                    "status": "done",
+                }
+                want_next = args.get("next_stage")
+                should_spawn_planning = (
+                    stage == "brainstorming"
+                    and (want_next is True or (want_next is None and not args.get("plan_path")))
+                )
+                if should_spawn_planning:
+                    topic = _extract_topic_from_title(task.title)
+                    routes = config.read_calling_mom_routes()
+                    human_marker = routes["human_marker"] or "[human]"
+                    local_marker = routes["local_only_marker"] or "[local-only]"
+                    existing_plan = _find_active_stage_card(conn, "planning")
+                    if existing_plan is not None:
+                        plan_card_id = existing_plan.id
+                        plan_title = existing_plan.title
+                    else:
+                        plan_title = f"[planning] {human_marker} {local_marker} {topic}"
+                        plan_body = _render_stage_body(
+                            stage="planning",
+                            idea_link=idea_link,
+                            project_dir=project_dir,
+                            summary="Brainstorming approved. Interactive planning interview in progress in Hermes chat.",
+                            spec_link=spec_link,
+                            completed=False,
+                        )
+                        plan_card_id = _hermes.create_card(
+                            conn,
+                            title=plan_title,
+                            body=plan_body,
+                            assignee=None,
+                            parents=[task_id],
+                            created_by="user",
+                            initial_status="blocked",
+                            block_kind="needs_input",
+                            block_reason="Interactive planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
+                            board=resolved_board,
+                        )
+                    result["planning_task_id"] = plan_card_id
+                    result["next_stage_card"] = {
+                        "task_id": plan_card_id,
+                        "stage": "planning",
+                        "title": plan_title,
+                    }
+                return json.dumps(result)
 
         return json.dumps({"ok": False, "error": f"Unknown action: {action!r}"})
     except Exception as exc:
@@ -368,6 +500,7 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
         workspace_mode = str(args.get("workspace_mode") or "shared").strip().lower()
         full_test_command = str(args.get("full_test_command") or "").strip()
         brainstorm_task_id = str(args.get("brainstorm_task_id") or "").strip()
+        planning_task_id = str(args.get("planning_task_id") or "").strip()
         allow_missing_reviewer = bool(args.get("allow_missing_reviewer", False))
 
         if not plan_title or not plan_path or not spec_path or not worktree_raw or not assignee:
@@ -564,6 +697,35 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                         body=f"Published plan `[plan:{plan_slug}]` ({len(task_ids)} tasks, final review `{final_review_id}`, decision `{decision_id}`).",
                     )
                     _hermes.complete_card(conn, brainstorm_task_id, summary=f"Published plan {plan_slug}.")
+
+            # Auto-complete the active [planning] milestone card with plan + spec links
+            target_planning = (
+                _hermes.get_task(conn, planning_task_id)
+                if planning_task_id
+                else _find_active_stage_card(conn, "planning")
+            )
+            if target_planning is not None and target_planning.status != "done":
+                existing_p_body = target_planning.body or ""
+                p_idea_link = idea_link or _extract_existing_link(existing_p_body, "Idea & Q/A Log") or "`IDEA.MD`"
+                p_proj_match = re.search(r"(?m)^- \*\*Project Root:\*\* `([^`]+)`$", existing_p_body)
+                p_proj = p_proj_match.group(1) if p_proj_match else str(worktree)
+                updated_p_body = _render_stage_body(
+                    stage="planning",
+                    idea_link=p_idea_link,
+                    project_dir=p_proj,
+                    summary=f"Implementation plan approved and published as `[plan:{plan_slug}]`.",
+                    spec_link=spec_link,
+                    plan_link=plan_link,
+                    completed=True,
+                )
+                _hermes.update_card(conn, target_planning.id, body=updated_p_body)
+                _hermes.add_comment(
+                    conn,
+                    target_planning.id,
+                    author="superpowers",
+                    body=f"Published plan `[plan:{plan_slug}]` ({len(task_ids)} tasks, final review `{final_review_id}`, decision `{decision_id}`).",
+                )
+                _hermes.complete_card(conn, target_planning.id, summary=f"Published plan {plan_slug}.")
 
         return json.dumps({
             "ok": True,

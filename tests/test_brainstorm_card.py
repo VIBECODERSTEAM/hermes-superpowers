@@ -107,3 +107,129 @@ def test_complete_moves_card_to_done_with_full_links(fake_hermes_env, tmp_path):
     assert plan_file.as_uri() in task.body
     comments = fake_hermes_env.db.list_comments(conn, task_id)
     assert any("Approved Stripe webhook handler plan." in c.body for c in comments)
+
+
+def test_start_creates_project_board_when_missing_and_reuses_existing_brainstorm_card(
+    fake_hermes_env, tmp_path, monkeypatch
+):
+    import _hermes
+    import tools
+
+    project_dir = tmp_path / "mafia-online"
+    project_dir.mkdir()
+    boards: list[dict] = [{"slug": "default", "name": "Default", "default_workdir": None}]
+    created_boards: list[dict] = []
+
+    def _list_boards(*, include_archived=False):
+        return list(boards)
+
+    def _create_board(slug, *, name=None, description="", default_workdir=None):
+        meta = {"slug": slug, "name": name or slug, "description": description, "default_workdir": default_workdir}
+        boards.append(meta)
+        created_boards.append(meta)
+        return meta
+
+    monkeypatch.setattr(_hermes, "list_boards", _list_boards)
+    monkeypatch.setattr(_hermes, "create_board", _create_board)
+
+    # First call: no board for 'mafia-online' -> creates board + creates first brainstorming card
+    r1 = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "start", "topic": "Core Loop", "project_dir": str(project_dir)}
+        )
+    )
+    assert r1["ok"] is True
+    assert r1["board"] == "mafia-online"
+    assert r1["board_created"] is True
+    assert r1["reused"] is False
+    assert len(created_boards) == 1
+    assert created_boards[0]["slug"] == "mafia-online"
+
+    # Second call: board exists AND active brainstorming card exists -> reuses BOTH without duplicating
+    r2 = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "start", "topic": "Core Loop", "project_dir": str(project_dir)}
+        )
+    )
+    assert r2["ok"] is True
+    assert r2["board"] == "mafia-online"
+    assert r2["board_created"] is False
+    assert r2["reused"] is True
+    assert r2["task_id"] == r1["task_id"]
+    assert len(created_boards) == 1
+    conn = fake_hermes_env.db.connection("mafia-online")
+    assert len(fake_hermes_env.db.list_tasks(conn)) == 1
+
+
+def test_complete_brainstorm_creates_protected_planning_milestone_card_and_publish_completes_it(
+    fake_hermes_env, tmp_path
+):
+    import tools
+
+    project_dir = tmp_path / "proj-stages"
+    project_dir.mkdir()
+    wt = project_dir / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text("gitdir: ../.git/worktrees/wt\n", encoding="utf-8")
+
+    # 1. Start brainstorming card
+    bs = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "start", "topic": "Payments", "project_dir": str(project_dir)}
+        )
+    )
+    bs_id = bs["task_id"]
+    spec_file = project_dir / "spec.md"
+    spec_file.write_text("# Design Spec\n", encoding="utf-8")
+
+    # 2. Complete brainstorming (design approved, plan not written yet) -> marks brainstorming done & opens [planning] card
+    done_bs = json.loads(
+        tools.handle_brainstorm_card(
+            {
+                "action": "complete",
+                "task_id": bs_id,
+                "spec_path": str(spec_file),
+                "summary": "Design spec approved; moving to interactive planning.",
+            }
+        )
+    )
+    assert done_bs["ok"] is True
+    assert done_bs["status"] == "done"
+    plan_card_id = done_bs.get("planning_task_id")
+    assert plan_card_id and plan_card_id != bs_id
+
+    conn = fake_hermes_env.db.connection("default")
+    bs_task = fake_hermes_env.db.get_task(conn, bs_id)
+    plan_task = fake_hermes_env.db.get_task(conn, plan_card_id)
+    assert bs_task.status == "done"
+    assert plan_task is not None
+    assert "[planning]" in plan_task.title
+    assert "[human]" in plan_task.title and "[local-only]" in plan_task.title
+    assert plan_task.assignee is None
+    assert plan_task.status == "blocked"
+    assert plan_task.block_kind == "needs_input"
+    assert spec_file.as_uri() in (plan_task.body or "")
+    assert fake_hermes_env.db.parent_ids(conn, plan_card_id) == [bs_id]
+
+    # 3. Publish plan -> automatically completes the active [planning] milestone card with plan link
+    plan_file = project_dir / "plan.md"
+    plan_file.write_text("# Implementation Plan\n", encoding="utf-8")
+    pub = json.loads(
+        tools.handle_publish_plan(
+            {
+                "plan_title": "Payments v1",
+                "plan_path": str(plan_file),
+                "spec_path": str(spec_file),
+                "worktree_path": str(wt),
+                "assignee": "coder",
+                "planning_task_id": plan_card_id,
+                "tasks": [
+                    {"key": "t1", "title": "Add billing model", "brief": "Implement model", "verify_command": "pytest -q"}
+                ],
+            }
+        )
+    )
+    assert pub["ok"] is True
+    plan_task_after = fake_hermes_env.db.get_task(conn, plan_card_id)
+    assert plan_task_after.status == "done"
+    assert plan_file.as_uri() in (plan_task_after.body or "")

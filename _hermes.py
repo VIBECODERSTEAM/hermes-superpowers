@@ -280,6 +280,113 @@ def link_tasks(conn: Any, parent_id: str, child_id: str) -> None:
     kb.link_tasks(conn, parent_id, child_id)
 
 
+def list_boards(*, include_archived: bool = False) -> list[dict[str, Any]]:
+    """List Hermes Kanban boards (returns [] if board API is unavailable)."""
+    try:
+        from hermes_cli.kanban_db_boards import list_boards as _list_boards
+
+        rows = _list_boards(include_archived=include_archived)
+        return [dict(r) for r in rows if isinstance(r, dict)]
+    except Exception:
+        return []
+
+
+def create_board(
+    slug: str,
+    *,
+    name: str | None = None,
+    description: str = "",
+    default_workdir: str | None = None,
+) -> dict[str, Any]:
+    """Create (or return existing) Kanban board via Hermes's board lifecycle API."""
+    from hermes_cli.kanban_db_boards import create_board as _create_board
+
+    return dict(
+        _create_board(
+            slug,
+            name=name,
+            description=description,
+            default_workdir=default_workdir,
+        )
+    )
+
+
+def _normalize_slug(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").strip().lower()).strip("-")
+    return slug[:48] or "project"
+
+
+def ensure_project_board(
+    project_dir: str | Path | None = None,
+    *,
+    explicit_board: str | None = None,
+) -> tuple[str, bool]:
+    """Resolve the Kanban board for ``project_dir``, creating one with the project name if missing.
+
+    Returns ``(board_slug, created)``. Degrades cleanly to ``(explicit_board or "default", False)``
+    when Hermes's board registry is unavailable.
+    """
+    proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
+    boards = list_boards(include_archived=False)
+    if not boards:
+        return (explicit_board or "default", False)
+
+    by_slug = {str(b.get("slug") or "").strip().lower(): b for b in boards if b.get("slug")}
+
+    if explicit_board and str(explicit_board).strip():
+        req = str(explicit_board).strip()
+        if req.lower() == "default" or req.lower() in by_slug:
+            return (req, False)
+        try:
+            create_board(req, name=req, default_workdir=str(proj))
+            return (req, True)
+        except Exception as exc:
+            logger.warning("superpowers: could not create explicit board %r: %s", req, exc)
+            return (req, False)
+
+    # 1. Match an existing non-default board bound to this project's workdir
+    for b in boards:
+        slug = str(b.get("slug") or "").strip()
+        if not slug or slug.lower() == "default":
+            continue
+        wd = b.get("default_workdir")
+        if wd:
+            try:
+                if Path(str(wd)).expanduser().resolve() == proj:
+                    return (slug, False)
+            except Exception:
+                pass
+
+    # 2. Match by normalized project directory name
+    proj_slug = _normalize_slug(proj.name)
+    proj_compact = proj_slug.replace("-", "")
+    for b in boards:
+        slug = str(b.get("slug") or "").strip()
+        if not slug or slug.lower() == "default":
+            continue
+        norm_slug = slug.replace("_", "-").lower()
+        if norm_slug == proj_slug or norm_slug.replace("-", "") == proj_compact:
+            return (slug, False)
+
+    # 3. Respect an explicit non-default HERMES_KANBAN_BOARD if it exists
+    env_board = os.environ.get("HERMES_KANBAN_BOARD", "").strip()
+    if env_board and env_board.lower() != "default" and env_board.lower() in by_slug:
+        return (env_board, False)
+
+    # 4. No board assigned to this project yet -> create one with the project name
+    try:
+        create_board(
+            proj_slug,
+            name=proj.name or proj_slug,
+            description=f"Superpowers project board for {proj.name or proj_slug}",
+            default_workdir=str(proj),
+        )
+        return (proj_slug, True)
+    except Exception as exc:
+        logger.warning("superpowers: could not auto-create project board %r: %s", proj_slug, exc)
+        return ("default", False)
+
+
 def _refresh_live_codex_models() -> list[str]:
     """Refresh an expiring Codex OAuth token via Hermes's locked auth store and fetch live Codex models."""
     try:

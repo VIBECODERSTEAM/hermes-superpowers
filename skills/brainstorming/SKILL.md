@@ -5,14 +5,14 @@ description: "Use before any creative work - creating features, building compone
 
 # Brainstorming (Hermes-Native)
 
-Find out what your human partner actually wants and why before anything gets built. Brainstorming ALWAYS runs interactively in regular Hermes chat — never inside a background Kanban worker.
+Find out what your human partner actually wants and why before anything gets built. Brainstorming and planning ALWAYS run interactively in the current Hermes chat session — NEVER ask where brainstorming or planning should live, and NEVER move them to autonomous Kanban worker cards.
 
-## Step 0: Protected Brainstorming Card, `IDEA.MD`, and Mnemosyne Recall
+## Step 0: Project Board, Protected Brainstorming Card, `IDEA.MD`, and Mnemosyne Recall
 
-1. **Ensure the Special Brainstorming Card exists:**
-   - If `/using-superpowers` already created a protected Brainstorming card in this session, reuse its `task_id` and `idea_path`.
-   - Otherwise call `superpowers_brainstorm_card(action="start", topic="<short topic>", project_dir="<project root>", summary="<initial understanding>")`.
-   - This creates a `[brainstorming] [human] [local-only]` card (unassigned, `blocked` with `needs_input`) linked to `IDEA.MD` so neither Kanban workers nor `calling-mom` can touch it.
+1. **Ensure Project Board & Protected Brainstorming Card exist:**
+   - First check/ensure the Kanban dashboard has a board for this project (auto-created with the project name if missing) and whether an active `[brainstorming]` card already exists.
+   - If `using-superpowers` already created or reused the Brainstorming card in this session, reuse its `task_id`, `board`, and `idea_path`.
+   - Otherwise call `superpowers_brainstorm_card(action="start", topic="<short topic>", project_dir="<project root>", summary="<initial understanding>")` — it automatically ensures the project board exists and either reuses an active `[brainstorming]` card or creates the first protected `[brainstorming] [human] [local-only]` card (`assignee=None`, `blocked/needs_input`) linked to `IDEA.MD`.
 2. **Recall Durable Context from Mnemosyne (if available):**
    - Query Mnemosyne for existing project conventions, architectural rulings, and past lessons relevant to this topic before asking questions.
 3. **Codebase Recon (Interactive Chat):**
@@ -43,6 +43,7 @@ Do NOT write production code or publish Kanban execution cards until your human 
 </HARD-GATE>
 
 Once the design spec is approved:
-1. Update the Brainstorming card with the spec link via `superpowers_brainstorm_card(action="update", task_id=..., spec_path=..., summary=...)`.
-2. Invoke `skill_view("superpowers:writing-plans")` to write the bite-sized implementation plan.
-3. Once the plan is approved, complete the Brainstorming card to **`done`** (`superpowers_brainstorm_card(action="complete", task_id=..., spec_path=..., plan_path=..., summary=...)`) — leaving a complete brainstorming record linked to `IDEA.MD`, the spec, and the plan for human review — and proceed to `superpowers:kanban-driven-development`.
+1. Complete the Brainstorming card to **`done`** via `superpowers_brainstorm_card(action="complete", task_id=..., spec_path=..., summary=...)` (leaving `plan_path` unset).
+   - This marks `[brainstorming]` **`done`** (preserving `IDEA.MD` and Design Spec links for human review) AND automatically creates a new protected **`[planning] [human] [local-only]`** milestone card linked to `[brainstorming]`.
+2. Immediately invoke `skill_view("superpowers:writing-plans")` and continue the interactive planning interview right here in chat, updating the `[planning]` card (`planning_task_id`) with the approved plan link.
+3. Once the implementation plan is approved, proceed to `superpowers:kanban-driven-development` (`superpowers_publish_plan` marks the `[planning]` milestone card `done` and publishes the sequential worker cards).
