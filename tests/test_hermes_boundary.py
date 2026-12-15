@@ -96,6 +96,41 @@ def test_read_calling_mom_routes_prefers_mom_block_over_legacy_top_level():
     assert legacy["mom_model"] == "legacy/model"
 
 
+def test_superpowers_mom_override_and_fallback_take_precedence_and_fall_back_to_calling_mom():
+    import config
+
+    # Superpowers explicit mom + mom_fallback win over calling_mom when configured
+    raw = {
+        "calling_mom": {
+            "mom": {"provider": "openrouter", "model": "deepseek/v4-flash"},
+            "mom_fallback": {"provider": "openai", "model": "gpt-4.1-mini"},
+        },
+        "superpowers": {
+            "mom": {"provider": "anthropic", "model": "claude-sonnet-5"},
+            "mom_fallback": {"provider": "openrouter", "model": "qwen/qwen3-coder"},
+        },
+    }
+    routes = config.resolve_effective_mom_routes(raw)
+    assert routes["mom_provider"] == "anthropic"
+    assert routes["mom_model"] == "claude-sonnet-5"
+    assert routes["mom_fallback_provider"] == "openrouter"
+    assert routes["mom_fallback_model"] == "qwen/qwen3-coder"
+
+    # When superpowers.mom is unset, inherits calling_mom.mom & calling_mom.mom_fallback
+    raw2 = {
+        "calling_mom": {
+            "mom": {"provider": "openrouter", "model": "deepseek/v4-flash"},
+            "mom_fallback": {"provider": "openai", "model": "gpt-4.1-mini"},
+        },
+        "superpowers": {},
+    }
+    routes2 = config.resolve_effective_mom_routes(raw2)
+    assert routes2["mom_provider"] == "openrouter"
+    assert routes2["mom_model"] == "deepseek/v4-flash"
+    assert routes2["mom_fallback_provider"] == "openai"
+    assert routes2["mom_fallback_model"] == "gpt-4.1-mini"
+
+
 def test_redact_text_scrubs_url_credentials_even_without_hermes_redact():
     import _hermes
 

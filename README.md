@@ -47,8 +47,11 @@ hermes -p reviewer config set model.provider <provider> --force
 # Disable calling-mom on the reviewer profile so it does not supervise itself:
 hermes -p reviewer plugins disable calling-mom
 
-# 4. Grant plugins.entries.superpowers.llm access to Calling Mom's Mom model for 1st-review advice
+# 4. Run interactive Superpowers setup (pick Mom / Alt Mom provider+model, review thresholds,
+#    and grant plugins.entries.superpowers.llm access — pass `-p <profile>` if configuring a non-default profile)
 hermes superpowers setup
+# Or for a specific profile:
+# hermes -p <your-profile> superpowers setup
 
 # 5. Verify installation
 hermes superpowers doctor
@@ -57,10 +60,16 @@ hermes superpowers status
 
 ## Optional Configuration (`config.yaml`)
 
-Works out of the box by reading `calling_mom`'s existing Mom and `reviewer` configuration. Optional overrides:
+Works out of the box by inheriting `calling_mom`'s Mom, Alt Mom, and `reviewer` configuration. Run `hermes superpowers setup` interactively (or with flags like `--mom`, `--alt-mom`, `--timeout`, `--non-interactive`) or edit `config.yaml` directly:
 
 ```yaml
 superpowers:
+  mom:                                        # Optional override; omit to inherit calling_mom.mom
+    provider: ""
+    model: ""
+  mom_fallback:                               # Optional Alt Mom used if primary Mom fails on 1st-review advice
+    provider: ""
+    model: ""
   brainstorming_dir: "brainstorming"
   mom_advice_on_first_review_failure: true
   mom_advice_timeout_s: 15.0                  # Configurable timeout; bounded per hook slice; fails open

@@ -6,6 +6,8 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "brainstorming_dir": "brainstorming",
+    "mom": {"provider": "", "model": ""},
+    "mom_fallback": {"provider": "", "model": ""},
     "mom_advice_on_first_review_failure": True,
     "mom_advice_timeout_s": 15.0,
     "mom_advice_max_output_tokens": 500,
@@ -33,9 +35,9 @@ _DEFAULT_VERIFY_ALLOW = [
 def _merge(default: Any, override: Any) -> Any:
     if isinstance(default, dict):
         if not isinstance(override, dict):
-            return dict(default)
+            return {k: _merge(v, None) for k, v in default.items()}
         merged = {
-            k: _merge(v, override[k]) if k in override else v
+            k: _merge(v, override[k]) if k in override else _merge(v, None)
             for k, v in default.items()
         }
         for k, v in override.items():
@@ -128,9 +130,17 @@ def read_calling_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[st
         else list(_DEFAULT_VERIFY_ALLOW)
     )
 
+    fb_block = cm.get("mom_fallback") if isinstance(cm.get("mom_fallback"), dict) else {}
+    fb_model = str(fb_block.get("model") or "").strip()
+    fb_provider = str(fb_block.get("provider") or "").strip()
+    if not (fb_model and fb_provider):
+        fb_model, fb_provider = "", ""
+
     return {
         "mom_model": mom_model,
         "mom_provider": mom_provider,
+        "mom_fallback_model": fb_model,
+        "mom_fallback_provider": fb_provider,
         "reviewer_profile": reviewer_profile,
         "review_marker": review_marker,
         "crit_marker": str(cm.get("marker") or "[crit]").strip(),
@@ -141,3 +151,41 @@ def read_calling_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[st
         "verify_trusted_creators": trusted_creators,
         "verify_allow": verify_allow,
     }
+
+
+def resolve_effective_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return effective Mom & Alt Mom routes: ``superpowers.*`` overrides take precedence over ``calling_mom.*``."""
+    if raw_config is None:
+        try:
+            from . import _hermes
+        except ImportError:
+            import _hermes
+
+        raw_config = _hermes.load_config()
+
+    sp = load_superpowers_config(raw_config)
+    routes = dict(read_calling_mom_routes(raw_config))
+
+    sp_mom = sp.get("mom") if isinstance(sp.get("mom"), dict) else {}
+    sp_mom_prov = str(sp_mom.get("provider") or "").strip()
+    sp_mom_mod = str(sp_mom.get("model") or "").strip()
+    if sp_mom_prov and sp_mom_mod:
+        routes["mom_provider"] = sp_mom_prov
+        routes["mom_model"] = sp_mom_mod
+        routes["mom_source"] = "superpowers"
+    else:
+        routes["mom_source"] = "calling_mom" if (routes["mom_provider"] and routes["mom_model"]) else ""
+
+    sp_fb = sp.get("mom_fallback") if isinstance(sp.get("mom_fallback"), dict) else {}
+    sp_fb_prov = str(sp_fb.get("provider") or "").strip()
+    sp_fb_mod = str(sp_fb.get("model") or "").strip()
+    if sp_fb_prov and sp_fb_mod:
+        routes["mom_fallback_provider"] = sp_fb_prov
+        routes["mom_fallback_model"] = sp_fb_mod
+        routes["mom_fallback_source"] = "superpowers"
+    else:
+        routes["mom_fallback_source"] = (
+            "calling_mom" if (routes["mom_fallback_provider"] and routes["mom_fallback_model"]) else ""
+        )
+
+    return routes

@@ -278,3 +278,57 @@ def set_model_override(
 
 def link_tasks(conn: Any, parent_id: str, child_id: str) -> None:
     kb.link_tasks(conn, parent_id, child_id)
+
+
+def list_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Authenticated providers and their models for interactive setup."""
+    try:
+        from hermes_cli.model_switch_providers import list_authenticated_providers
+
+        data = cfg if isinstance(cfg, dict) else load_config()
+        model = data.get("model") if isinstance(data.get("model"), dict) else {}
+        rows = list_authenticated_providers(
+            current_provider=model.get("provider", ""),
+            user_providers=data.get("providers"),
+            max_models=40,
+        )
+        return [
+            {
+                "slug": str(r["slug"]),
+                "name": str(r.get("name") or r["slug"]),
+                "models": list(r.get("models") or []),
+            }
+            for r in rows
+            if isinstance(r, dict) and r.get("slug")
+        ]
+    except Exception:
+        return []
+
+
+def has_menu() -> bool:
+    try:
+        from hermes_cli.curses_ui import curses_radiolist  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def menu(
+    title: str,
+    labels: list[str],
+    default: int = 0,
+    search: list[str] | None = None,
+) -> int | None:
+    """Hermes's curses selector (arrow keys + `/` filter). Returns row index or None if cancelled."""
+    from hermes_cli.curses_ui import curses_radiolist
+
+    index = curses_radiolist(
+        title,
+        labels,
+        default,
+        searchable=True,
+        search_labels=search,
+        cancel_returns=-1,
+    )
+    return None if index < 0 else int(index)

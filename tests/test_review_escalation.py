@@ -503,3 +503,33 @@ def test_concurrent_tick_claim_and_pre_tool_invoke_mom_strictly_once(fake_hermes
     comments = fake_hermes_env.db.list_comments(conn, tid)
     advice_comments = [c for c in comments if "[superpowers/mom-advice:rev-" in c.body]
     assert len(advice_comments) == 1
+
+
+def test_first_failed_review_uses_alt_mom_fallback_when_primary_mom_fails(fake_hermes_env, mock_ctx):
+    import escalation
+
+    fake_hermes_env.config["superpowers"]["mom_fallback"] = {
+        "provider": "openai",
+        "model": "gpt-4.1-mini",
+    }
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:fb] [Task 1/1] Alt Mom [review]")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Primary Mom down")
+
+    def _fail_primary(**kwargs):
+        if kwargs["provider"] == "openrouter":
+            raise RuntimeError("openrouter 429 rate limited")
+        return SimpleNamespace(
+            text="Alt Mom advice: guard empty input.",
+            model=kwargs["model"],
+            usage=SimpleNamespace(input_tokens=40, output_tokens=20, cost_usd=0.001),
+        )
+
+    mock_ctx.llm.handler = _fail_primary
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default", in_hook=True)
+    assert res["action"] == "mom_advice_posted"
+    assert len(mock_ctx.llm.calls) == 2
+    assert mock_ctx.llm.calls[0]["provider"] == "openrouter"
+    assert mock_ctx.llm.calls[1]["provider"] == "openai"
+    assert mock_ctx.llm.calls[1]["model"] == "gpt-4.1-mini"
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    assert any("Alt Mom advice" in c.body and "openai/gpt-4.1-mini" in c.body for c in comments)

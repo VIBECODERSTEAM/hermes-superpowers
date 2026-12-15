@@ -242,24 +242,54 @@ def _run_mom_advisory_bg(
     timeout_s: float,
     max_tokens: int,
     done_event: threading.Event,
+    alt_mom_provider: str = "",
+    alt_mom_model: str = "",
 ) -> None:
-    """Execute one Mom-only LLM call in a daemon thread and persist result to card & state.py."""
+    """Execute Mom-only LLM call (falling back to Alt Mom if primary fails) and persist result."""
     try:
         llm = getattr(ctx, "llm", None)
         if llm is None or not hasattr(llm, "complete"):
             state.finish_advisory(key, "failed", note="ctx.llm unavailable")
             return
-        res = llm.complete(
-            messages,
-            provider=mom_provider,
-            model=mom_model,
-            max_tokens=max_tokens,
-            timeout=timeout_s,
-            purpose="superpowers-review-advice",
-        )
-        text = (getattr(res, "text", None) or "").strip()
+
+        attempts: list[tuple[str, str]] = [(mom_provider, mom_model)]
+        if alt_mom_provider and alt_mom_model and (alt_mom_provider, alt_mom_model) != (mom_provider, mom_model):
+            attempts.append((alt_mom_provider, alt_mom_model))
+
+        started = time.monotonic()
+        used_provider, used_model = mom_provider, mom_model
+        text = ""
+        last_err = ""
+        for idx, (prov, mod) in enumerate(attempts):
+            remaining_t = max(0.5, float(timeout_s) - (time.monotonic() - started))
+            try:
+                res = llm.complete(
+                    messages,
+                    provider=prov,
+                    model=mod,
+                    max_tokens=max_tokens,
+                    timeout=remaining_t,
+                    purpose="superpowers-review-advice",
+                )
+                candidate = (getattr(res, "text", None) or "").strip()
+                if candidate:
+                    text = candidate
+                    used_provider, used_model = prov, mod
+                    break
+                last_err = f"empty reply from {prov}/{mod}"
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {str(exc)[:160]}"
+                logger.warning(
+                    "superpowers: Mom first-review advice attempt %d (%s/%s) failed for %s: %s",
+                    idx + 1,
+                    prov,
+                    mod,
+                    task_id,
+                    exc,
+                )
+
         if not text:
-            state.finish_advisory(key, "failed", note="empty reply")
+            state.finish_advisory(key, "failed", note=last_err or "empty reply")
             return
         current = state.get_advisory(key)
         if current and current.get("status") == "timed_out":
@@ -274,7 +304,7 @@ def _run_mom_advisory_bg(
                     author="superpowers",
                     body=(
                         f"{marker} Mom second opinion after failed review #1 "
-                        f"({mom_provider}/{mom_model}, worker retains execution):\n{text}"
+                        f"({used_provider}/{used_model}, worker retains execution):\n{text}"
                     ),
                 )
         state.finish_advisory(key, "completed", note="advice posted")
@@ -297,6 +327,8 @@ def request_mom_first_review_advice(
     timeout_s: float,
     wait_s: float,
     max_tokens: int,
+    alt_mom_provider: str = "",
+    alt_mom_model: str = "",
 ) -> str:
     """Start (or attach to) a persistent, deduplicated Mom-only consultation.
 
@@ -325,6 +357,8 @@ def request_mom_first_review_advice(
             "messages": messages,
             "mom_provider": mom_provider,
             "mom_model": mom_model,
+            "alt_mom_provider": alt_mom_provider,
+            "alt_mom_model": alt_mom_model,
             "timeout_s": timeout_s,
             "max_tokens": max_tokens,
             "done_event": done_event,
@@ -369,7 +403,7 @@ def process_card_escalation(
 
     raw_cfg = _hermes.load_config()
     sp_cfg = config.load_superpowers_config(raw_cfg)
-    routes = config.read_calling_mom_routes(raw_cfg)
+    routes = config.resolve_effective_mom_routes(raw_cfg)
 
     if _is_protected_card(task, routes):
         return {"action": "skipped_protected"}
@@ -378,6 +412,8 @@ def process_card_escalation(
 
     mom_model = routes["mom_model"]
     mom_provider = routes["mom_provider"]
+    alt_mom_model = routes["mom_fallback_model"]
+    alt_mom_provider = routes["mom_fallback_provider"]
     reviewer_profile = routes["reviewer_profile"]
     comments = _hermes.list_comments(conn, task.id)
     events = _hermes.list_events(conn, task.id)
@@ -421,6 +457,8 @@ def process_card_escalation(
             rev_id=rev_id,
             mom_provider=mom_provider,
             mom_model=mom_model,
+            alt_mom_provider=alt_mom_provider,
+            alt_mom_model=alt_mom_model,
             timeout_s=timeout_s,
             wait_s=wait_s,
             max_tokens=int(sp_cfg["mom_advice_max_output_tokens"]),
@@ -569,7 +607,7 @@ def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: An
     try:
         raw_cfg = _hermes.load_config()
         sp_cfg = config.load_superpowers_config(raw_cfg)
-        routes = config.read_calling_mom_routes(raw_cfg)
+        routes = config.resolve_effective_mom_routes(raw_cfg)
         if not sp_cfg["mom_advice_on_first_review_failure"]:
             return None
         if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
@@ -670,7 +708,7 @@ def on_tool_result(
     board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
     try:
         raw_cfg = _hermes.load_config()
-        routes = config.read_calling_mom_routes(raw_cfg)
+        routes = config.resolve_effective_mom_routes(raw_cfg)
         if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
             return None
         with _hermes.connect_board(board) as conn:

@@ -145,7 +145,7 @@ def test_cli_setup_syncs_superpowers_llm_allowlist_without_touching_calling_mom(
     before_cm = dict(fake_hermes_env.config["calling_mom"])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
-    args = parser.parse_args(["setup"])
+    args = parser.parse_args(["setup", "--non-interactive"])
     rc = cli.handle_cli(args)
     assert rc == 0
 
@@ -155,6 +155,79 @@ def test_cli_setup_syncs_superpowers_llm_allowlist_without_touching_calling_mom(
     assert llm_cfg["allow_provider_override"] is True
     assert "deepseek/deepseek-v4.1-flash" in llm_cfg["allowed_models"]
     assert "openrouter" in llm_cfg["allowed_providers"]
+
+
+def test_cli_setup_interactive_wizard_picks_mom_alt_mom_and_all_optional_settings(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    providers = [
+        {"slug": "openrouter", "name": "OpenRouter", "models": ["deepseek/deepseek-v4.1-flash", "qwen/qwen3-coder"]},
+        {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5", "claude-opus-5"]},
+    ]
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg: providers)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+
+    # Interactive prompt answers in order:
+    # 1. Mom provider: 2 (anthropic)
+    # 2. Mom model: 1 (claude-sonnet-5)
+    # 3. Alt Mom provider: 1 (openrouter)
+    # 4. Alt Mom model: 2 (qwen/qwen3-coder)
+    # 5. brainstorming_dir: "ideas"
+    # 6. mom_advice_on_first_review_failure: "y"
+    # 7. mom_advice_timeout_s: "22"
+    # 8. mom_advice_max_output_tokens: "600"
+    # 9. worker_review_failures_before_mom: "3"
+    # 10. mom_failures_after_advice_before_human: "4"
+    answers = iter(["2", "1", "1", "2", "ideas", "y", "22", "600", "3", "4"])
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    assert rc == 0
+
+    sp = fake_hermes_env.config["superpowers"]
+    assert sp["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
+    assert sp["mom_fallback"] == {"provider": "openrouter", "model": "qwen/qwen3-coder"}
+    assert sp["brainstorming_dir"] == "ideas"
+    assert sp["mom_advice_on_first_review_failure"] is True
+    assert sp["mom_advice_timeout_s"] == 22.0
+    assert sp["mom_advice_max_output_tokens"] == 600
+    assert sp["worker_review_failures_before_mom"] == 3
+    assert sp["mom_failures_after_advice_before_human"] == 4
+
+    llm_cfg = fake_hermes_env.config["plugins"]["entries"]["superpowers"]["llm"]
+    assert {"claude-sonnet-5", "qwen/qwen3-coder"} <= set(llm_cfg["allowed_models"])
+    assert {"anthropic", "openrouter"} <= set(llm_cfg["allowed_providers"])
+
+
+def test_cli_setup_flags_configure_mom_alt_mom_and_settings_non_interactively(fake_hermes_env):
+    import cli
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args([
+        "setup",
+        "--mom", "anthropic/claude-sonnet-5",
+        "--alt-mom", "openrouter/qwen/qwen3-coder",
+        "--brainstorming-dir", "specs/ideas",
+        "--timeout", "30",
+        "--max-tokens", "750",
+        "--worker-fails-before-mom", "2",
+        "--mom-fails-before-human", "3",
+        "--non-interactive",
+    ])
+    rc = cli.handle_cli(args)
+    assert rc == 0
+    sp = fake_hermes_env.config["superpowers"]
+    assert sp["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
+    assert sp["mom_fallback"] == {"provider": "openrouter", "model": "qwen/qwen3-coder"}
+    assert sp["brainstorming_dir"] == "specs/ideas"
+    assert sp["mom_advice_timeout_s"] == 30.0
+    assert sp["mom_advice_max_output_tokens"] == 750
+    assert sp["worker_review_failures_before_mom"] == 2
+    assert sp["mom_failures_after_advice_before_human"] == 3
 
 
 def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_tools_exists(
