@@ -17,6 +17,7 @@ except ImportError:
 
 _SUPERPOWERS_REPO = "https://github.com/VIBECODERSTEAM/hermes-superpowers"
 _CALLING_MOM_REPO = "https://github.com/SlyBase/calling-mom"
+_MNEMOSYNE_REPO = "https://github.com/mnemosyne-oss/mnemosyne"
 
 
 class SetupCancelled(Exception):
@@ -560,9 +561,39 @@ def _sync_llm_allowlist(raw: dict[str, Any], routes_to_allow: list[tuple[str, st
     raw["plugins"] = plugins
 
 
+def _maybe_install_mnemosyne_on_reviewer(
+    reviewer_name: str,
+    *,
+    baseline_profile: str,
+    interactive: bool,
+    ask: Callable[[str], str],
+    say: Callable[[str], Any],
+) -> bool:
+    """Offer to install optional mnemosyne on reviewer when the worker/baseline profile uses it."""
+    if not interactive:
+        return False
+    if not _hermes.plugin_installed("mnemosyne", profile=baseline_profile):
+        return False
+    if _hermes.plugin_installed("mnemosyne", profile=reviewer_name):
+        return True
+    if _prompt_bool(
+        f"Plugin 'mnemosyne' is installed on '{baseline_profile}'. "
+        f"Install it on '{reviewer_name}' too so the reviewer can recall project conventions?",
+        True,
+        ask,
+    ):
+        ok = _hermes.install_plugin(_MNEMOSYNE_REPO, profile=reviewer_name)
+        if ok:
+            say(f"Installed 'mnemosyne' on reviewer profile '{reviewer_name}'.")
+            return True
+        say(f"Could not install 'mnemosyne' on '{reviewer_name}'. Install manually: hermes -p {reviewer_name} plugins install {_MNEMOSYNE_REPO}")
+    return False
+
+
 def _setup_missing_reviewer_profile(
     reviewer_name: str,
     *,
+    baseline_profile: str,
     providers: list[dict[str, Any]],
     default_mom: tuple[str, str] | None,
     reviewer_model_flag: str | None,
@@ -572,16 +603,38 @@ def _setup_missing_reviewer_profile(
     say: Callable[[str], Any],
     use_menu: bool,
 ) -> None:
-    """Create a clean, non-cloned reviewer profile with required plugins and strong model if missing."""
-    if not reviewer_name or _hermes.profile_exists(reviewer_name):
+    """Create a clean, non-cloned reviewer profile (or install missing required plugins on an existing one)."""
+    if not reviewer_name:
         return
+
+    if _hermes.profile_exists(reviewer_name):
+        if interactive and not _hermes.plugin_installed("superpowers", profile=reviewer_name):
+            say(
+                f"\nReviewer profile '{reviewer_name}' exists but does not have 'superpowers' installed "
+                "(needed for the Reviewer role prompt and review skills)."
+            )
+            if _prompt_bool(f"Install & enable 'superpowers' on '{reviewer_name}' now?", True, ask):
+                ok = _hermes.install_plugin(_SUPERPOWERS_REPO, profile=reviewer_name)
+                if ok:
+                    say(f"Installed 'superpowers' on reviewer profile '{reviewer_name}'.")
+                else:
+                    say(f"Install manually: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}")
+        _maybe_install_mnemosyne_on_reviewer(
+            reviewer_name,
+            baseline_profile=baseline_profile,
+            interactive=interactive,
+            ask=ask,
+            say=say,
+        )
+        return
+
     if not interactive and not create_flag:
         return
 
     if interactive and not create_flag:
         say(f"\nIndependent reviewer profile '{reviewer_name}' was not found (required for strict [review] plans).")
         if not _prompt_bool(
-            f"Create clean '{reviewer_name}' profile now (no cloning; enables superpowers, disables calling-mom)?",
+            f"Create clean '{reviewer_name}' profile now (no cloning; installs superpowers, leaves calling-mom off)?",
             True,
             ask,
         ):
@@ -626,12 +679,23 @@ def _setup_missing_reviewer_profile(
     if _hermes.plugin_installed("calling-mom", profile=reviewer_name):
         _hermes.disable_plugin("calling-mom", profile=reviewer_name)
 
+    mnem_ok = _maybe_install_mnemosyne_on_reviewer(
+        reviewer_name,
+        baseline_profile=baseline_profile,
+        interactive=interactive,
+        ask=ask,
+        say=say,
+    )
+
     model_desc = f"{rev_prov}/{rev_mod}" if (rev_prov and rev_mod) else "(unset — run `hermes -p reviewer model`)"
-    sp_note = "enabled: superpowers" if sp_ok else f"install manually: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"
+    sp_note = "superpowers: enabled" if sp_ok else f"install manually: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"
+    mnem_note = "mnemosyne: enabled" if mnem_ok else "mnemosyne: optional/not installed"
     say(
         f"Created clean reviewer profile '{reviewer_name}' "
-        f"(model: {model_desc}; {sp_note}; calling-mom: not installed)."
+        f"(model: {model_desc}; {sp_note}; {mnem_note}; calling-mom & advanced-delegation: intentionally omitted)."
     )
+    if rev_prov:
+        say(f"  Tip: verify reviewer auth with: hermes -p {reviewer_name} auth status {rev_prov}")
 
 
 def _setup_calling_mom_step(
@@ -922,7 +986,19 @@ def run_setup(
         saved_summaries.append(f"{prof} [{summary_routes}]")
 
     say(f"Saved Superpowers config for {len(saved_summaries)} profile(s): {'; '.join(saved_summaries)}.")
-    if interactive and not_enabled_profiles:
+    if interactive:
+        missing_sp = [p for p in target_profiles if not _hermes.plugin_installed("superpowers", profile=p)]
+        if missing_sp:
+            say(f"\nPlugin 'superpowers' is not installed on: {', '.join(missing_sp)}.")
+            try:
+                if _prompt_bool(f"Install & enable 'superpowers' on {', '.join(missing_sp)} now?", True, ask):
+                    for prof in missing_sp:
+                        ok = _hermes.install_plugin(_SUPERPOWERS_REPO, profile=prof)
+                        if ok and prof in not_enabled_profiles:
+                            not_enabled_profiles.remove(prof)
+            except SetupCancelled:
+                say("\nSkipped installing superpowers on target profile(s).")
+
         for prof in not_enabled_profiles:
             prefix = "hermes" if prof == "default" else f"hermes -p {prof}"
             if _hermes.plugin_installed("superpowers", profile=prof):
@@ -948,6 +1024,7 @@ def run_setup(
     try:
         _setup_missing_reviewer_profile(
             reviewer_name,
+            baseline_profile=baseline_profile,
             providers=providers,
             default_mom=default_mom,
             reviewer_model_flag=getattr(args, "reviewer_model", None) if args is not None else None,
