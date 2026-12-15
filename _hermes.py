@@ -332,3 +332,82 @@ def menu(
         cancel_returns=-1,
     )
     return None if index < 0 else int(index)
+
+
+def has_checklist() -> bool:
+    try:
+        from hermes_cli.curses_ui import curses_checklist  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def checklist(
+    title: str,
+    items: list[str],
+    selected: set[int] | None = None,
+) -> list[int] | None:
+    """Hermes's curses multi-select checklist (SPACE toggle, ENTER confirm). Returns sorted indices or None if cancelled."""
+    from hermes_cli.curses_ui import curses_checklist
+
+    res = curses_checklist(title, items, set(selected or ()), cancel_returns={-1})
+    if res == {-1}:
+        return None
+    return sorted(int(i) for i in res if 0 <= int(i) < len(items))
+
+
+def explicit_cli_profile() -> str | None:
+    """Return profile explicitly requested via ``-p`` / ``--profile``, or None when omitted."""
+    try:
+        from hermes_cli.main import explicit_cli_profile as _explicit
+
+        val = _explicit()
+        return str(val).strip() if val else None
+    except Exception:
+        return None
+
+
+def list_profiles() -> list[str]:
+    """Return all installed Hermes profile names (default + named profiles)."""
+    try:
+        from hermes_cli.profiles import list_profiles as _list
+
+        names = [str(p.name) for p in _list(lazy_skill_count=True) if getattr(p, "name", None)]
+        return names if names else [current_profile()]
+    except Exception:
+        return [current_profile()]
+
+
+@contextlib.contextmanager
+def scope_profile(profile: str | None):
+    """Temporarily scope Hermes config/provider calls to ``profile`` without mutating os.environ."""
+    requested = (profile or "").strip()
+    if not requested:
+        yield
+        return
+    try:
+        from hermes_cli.profiles import get_profile_dir
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        profile_dir = get_profile_dir(requested)
+        token = set_hermes_home_override(str(profile_dir))
+    except Exception:
+        yield
+        return
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+
+
+def load_profile_config(profile: str | None = None) -> dict[str, Any]:
+    """Load config.yaml for a specific Hermes profile (or the active profile when None)."""
+    with scope_profile(profile):
+        return load_config()
+
+
+def save_profile_config(cfg: dict[str, Any], profile: str | None = None) -> None:
+    """Save config.yaml for a specific Hermes profile (or the active profile when None)."""
+    with scope_profile(profile):
+        save_config(cfg)

@@ -230,6 +230,159 @@ def test_cli_setup_flags_configure_mom_alt_mom_and_settings_non_interactively(fa
     assert sp["mom_failures_after_advice_before_human"] == 3
 
 
+def test_cli_setup_without_p_shows_profile_checklist_and_writes_only_checked_profiles(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    profile_configs = {
+        "default": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
+        "coder": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
+        "worker": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
+        "reviewer": {"model": {"provider": "anthropic", "model": "claude-opus-5"}},
+    }
+    saved_profiles: list[str] = []
+
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: None)
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder", "worker", "reviewer"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs[p or "default"]))
+
+    def _save_prof(cfg, profile=None):
+        target = profile or "default"
+        profile_configs[target] = dict(cfg)
+        saved_profiles.append(target)
+
+    monkeypatch.setattr(_hermes, "save_profile_config", _save_prof)
+    providers = [
+        {"slug": "openrouter", "name": "OpenRouter", "models": ["deepseek/deepseek-v4.1-flash", "qwen/qwen3-coder"]},
+        {"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]},
+    ]
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None, profile=None: providers)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+    monkeypatch.setattr(_hermes, "has_checklist", lambda: False)
+
+    # Interactive answers:
+    # 0. Profile checklist: "2,3" -> coder + worker (leaving default & reviewer unchecked)
+    # 1. Mom provider: "2" (anthropic)
+    # 2. Mom model: "1" (claude-sonnet-5)
+    # 3. Alt Mom provider: "1" (openrouter)
+    # 4. Alt Mom model: "2" (qwen/qwen3-coder)
+    # 5-10. Optional settings (press Enter to keep defaults)
+    answers = iter(["2,3", "2", "1", "1", "2", "", "", "", "", "", ""])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    assert rc == 0
+
+    assert saved_profiles == ["coder", "worker"]
+    assert "superpowers" not in profile_configs["default"]
+    assert "superpowers" not in profile_configs["reviewer"]
+    for prof in ("coder", "worker"):
+        assert profile_configs[prof]["superpowers"]["mom"] == {
+            "provider": "anthropic",
+            "model": "claude-sonnet-5",
+        }
+        assert profile_configs[prof]["superpowers"]["mom_fallback"] == {
+            "provider": "openrouter",
+            "model": "qwen/qwen3-coder",
+        }
+        llm_cfg = profile_configs[prof]["plugins"]["entries"]["superpowers"]["llm"]
+        assert {"claude-sonnet-5", "qwen/qwen3-coder"} <= set(llm_cfg["allowed_models"])
+
+
+def test_cli_setup_with_explicit_p_skips_profile_checklist(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    profile_configs = {
+        "default": {},
+        "coder": {"calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}},
+    }
+    saved_profiles: list[str] = []
+
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs[p or "coder"]))
+    monkeypatch.setattr(
+        _hermes,
+        "save_profile_config",
+        lambda cfg, profile=None: (
+            profile_configs.__setitem__(profile or "coder", dict(cfg)),
+            saved_profiles.append(profile or "coder"),
+        ),
+    )
+    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None, profile=None: providers)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+    monkeypatch.setattr(_hermes, "has_checklist", lambda: False)
+
+    # Starts directly at Mom provider (no profile checklist prompt!)
+    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    assert rc == 0
+    assert saved_profiles == ["coder"]
+    assert "superpowers" not in profile_configs["default"]
+
+
+def test_cli_setup_profiles_flag_configures_multiple_profiles_non_interactively(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    profile_configs = {"default": {}, "coder": {}, "worker": {}}
+    saved_profiles: list[str] = []
+
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder", "worker"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs[p or "default"]))
+    monkeypatch.setattr(
+        _hermes,
+        "save_profile_config",
+        lambda cfg, profile=None: (
+            profile_configs.__setitem__(profile or "default", dict(cfg)),
+            saved_profiles.append(profile or "default"),
+        ),
+    )
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args([
+        "setup",
+        "--profiles", "coder,worker",
+        "--mom", "anthropic/claude-sonnet-5",
+        "--non-interactive",
+    ])
+    rc = cli.handle_cli(args)
+    assert rc == 0
+    assert saved_profiles == ["coder", "worker"]
+    assert "superpowers" not in profile_configs["default"]
+    assert profile_configs["coder"]["superpowers"]["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
+    assert profile_configs["worker"]["superpowers"]["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
+
+
+def test_cli_setup_checklist_cancel_aborts_without_writing(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    saved: list[str] = []
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: None)
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: {})
+    monkeypatch.setattr(_hermes, "save_profile_config", lambda cfg, profile=None: saved.append(profile or "default"))
+    monkeypatch.setattr(_hermes, "has_checklist", lambda: True)
+    monkeypatch.setattr(_hermes, "checklist", lambda title, items, selected: None)
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    # Pass ask=input so curses checklist path is exercised
+    rc = cli.run_setup(args, ask=input, say=lambda _m="": None, interactive=True)
+    assert rc == 1
+    assert saved == []
+
+
 def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_tools_exists(
     mock_ctx, monkeypatch
 ):

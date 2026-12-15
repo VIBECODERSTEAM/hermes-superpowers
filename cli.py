@@ -29,6 +29,11 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         help="Configure Mom / Alt Mom provider+model, Superpowers settings, and LLM permissions",
     )
     sp_setup.add_argument(
+        "--profiles",
+        default=None,
+        help="Comma-separated Hermes profile names to configure (default: interactive checkbox selector when -p is omitted)",
+    )
+    sp_setup.add_argument(
         "--mom",
         default=None,
         help="Mom route as PROVIDER/MODEL (or 'inherit' to use calling-mom's Mom)",
@@ -386,6 +391,7 @@ def _prompt_int(label: str, current: int, *, minimum: int, ask: Callable[[str], 
 
 def _has_explicit_flags(args: Any) -> bool:
     flag_attrs = (
+        "profiles",
         "mom",
         "alt_mom",
         "brainstorming_dir",
@@ -396,6 +402,121 @@ def _has_explicit_flags(args: Any) -> bool:
         "mom_fails_before_human",
     )
     return any(getattr(args, a, None) is not None for a in flag_attrs)
+
+
+def _pick_profiles_interactive(
+    profiles: list[str],
+    *,
+    ask: Callable[[str], str],
+    say: Callable[[str], Any],
+    use_checklist: bool,
+) -> list[str]:
+    """Show a checkbox menu of installed Hermes profiles and return the selected profile names."""
+    active = _hermes.current_profile()
+    reviewer_names: set[str] = set()
+    configured_indices: set[int] = set()
+    profile_cfgs: dict[str, dict[str, Any]] = {}
+
+    for idx, name in enumerate(profiles):
+        cfg = _hermes.load_profile_config(name) or {}
+        profile_cfgs[name] = cfg
+        cm_routes = config.read_calling_mom_routes(cfg)
+        if cm_routes["reviewer_profile"]:
+            reviewer_names.add(cm_routes["reviewer_profile"])
+        sp_sec = cfg.get("superpowers")
+        if isinstance(sp_sec, dict) and sp_sec:
+            configured_indices.add(idx)
+
+    if configured_indices:
+        preselected = set(configured_indices)
+    elif active in profiles and active != "default" and active not in reviewer_names:
+        preselected = {profiles.index(active)}
+    else:
+        preselected = set()
+
+    labels: list[str] = []
+    for idx, name in enumerate(profiles):
+        tags: list[str] = []
+        if name == active:
+            tags.append("active")
+        enabled_list = ((profile_cfgs[name].get("plugins") or {}).get("enabled")) or []
+        if isinstance(enabled_list, list) and "superpowers" in enabled_list:
+            tags.append("enabled")
+        if idx in configured_indices:
+            tags.append("configured")
+        if name in reviewer_names:
+            tags.append("reviewer")
+        suffix = f"  ({', '.join(tags)})" if tags else ""
+        labels.append(f"{name}{suffix}")
+
+    title = "Select Hermes profiles to configure with Superpowers"
+    if use_checklist:
+        picked = _hermes.checklist(title, labels, preselected)
+        if picked is None:
+            raise SetupCancelled()
+        return [profiles[i] for i in picked]
+
+    say(f"{title}:")
+    for idx, label in enumerate(labels, 1):
+        mark = "x" if (idx - 1) in preselected else " "
+        say(f"  {idx}) [{mark}] {label}")
+    ans = _safe_ask(
+        ask,
+        "Profiles (comma/space numbers e.g. 2,3, 'all', 'none', or Enter to keep checked) > ",
+    ).strip().lower()
+    if not ans:
+        return [profiles[i] for i in sorted(preselected)]
+    if ans == "all":
+        return list(profiles)
+    if ans == "none":
+        return []
+
+    chosen_idx: list[int] = []
+    for token in ans.replace(",", " ").split():
+        if token.isdigit():
+            n = int(token)
+            if 1 <= n <= len(profiles) and (n - 1) not in chosen_idx:
+                chosen_idx.append(n - 1)
+        elif token in profiles:
+            i = profiles.index(token)
+            if i not in chosen_idx:
+                chosen_idx.append(i)
+    return [profiles[i] for i in chosen_idx]
+
+
+def _resolve_target_profiles(
+    args: Any | None,
+    *,
+    interactive: bool,
+    ask: Callable[[str], str],
+    say: Callable[[str], Any],
+) -> list[str]:
+    """Determine which Hermes profile(s) setup will modify."""
+    profiles_flag = getattr(args, "profiles", None) if args is not None else None
+    if profiles_flag:
+        requested = [p.strip() for p in str(profiles_flag).replace(" ", ",").split(",") if p.strip()]
+        available = _hermes.list_profiles()
+        unknown = [p for p in requested if p not in available]
+        if unknown:
+            raise ValueError(
+                f"Unknown profile(s): {', '.join(unknown)}. Available: {', '.join(available)}"
+            )
+        return list(dict.fromkeys(requested))
+
+    explicit = _hermes.explicit_cli_profile()
+    if explicit:
+        return [explicit]
+
+    if interactive:
+        available = _hermes.list_profiles()
+        if len(available) > 1:
+            use_checklist = bool(ask is input and _hermes.has_checklist())
+            return _pick_profiles_interactive(
+                available, ask=ask, say=say, use_checklist=use_checklist
+            )
+        return available[:1] if available else [_hermes.current_profile()]
+
+    return [_hermes.current_profile()]
 
 
 def _sync_llm_allowlist(raw: dict[str, Any], routes_to_allow: list[tuple[str, str]]) -> None:
@@ -429,11 +550,6 @@ def run_setup(
     say: Callable[[str], Any] = print,
     interactive: bool | None = None,
 ) -> int:
-    raw = dict(_hermes.load_config() or {})
-    sp_cur = config.load_superpowers_config(raw)
-    cm_routes = config.read_calling_mom_routes(raw)
-    sp_section = dict(raw.get("superpowers") or {}) if isinstance(raw.get("superpowers"), dict) else {}
-
     non_interactive_flag = bool(getattr(args, "non_interactive", False)) if args is not None else False
     if interactive is None:
         if non_interactive_flag or (args is not None and _has_explicit_flags(args)):
@@ -442,12 +558,25 @@ def run_setup(
             interactive = bool(sys.stdin.isatty() and sys.stdout.isatty())
 
     try:
-        if interactive:
-            profile = _hermes.current_profile()
-            say(f"Superpowers setup (profile: {profile})")
-            say("Tip: run `hermes -p <profile> superpowers setup` to configure a specific profile.\n")
+        target_profiles = _resolve_target_profiles(args, interactive=interactive, ask=ask, say=say)
+        if not target_profiles:
+            say("No profiles selected; no changes written.")
+            return 0
 
-            providers = _hermes.list_providers(raw)
+        baseline_profile = target_profiles[0]
+        baseline_raw = dict(_hermes.load_profile_config(baseline_profile) or {})
+        sp_cur = config.load_superpowers_config(baseline_raw)
+        cm_routes = config.read_calling_mom_routes(baseline_raw)
+
+        # Track updates to apply across all target profiles (None = untouched key, _UNSET = remove key)
+        _UNSET = object()
+        sp_updates: dict[str, Any] = {}
+
+        if interactive:
+            say(f"\nSuperpowers setup -> target profile(s): {', '.join(target_profiles)}\n")
+
+            with _hermes.scope_profile(baseline_profile):
+                providers = _hermes.list_providers(baseline_raw)
             use_menu = bool(ask is input and _hermes.has_menu())
 
             cur_sp_mom = sp_cur.get("mom") or {}
@@ -467,10 +596,7 @@ def run_setup(
                 say=say,
                 use_menu=use_menu,
             )
-            if mom_prov and mom_mod:
-                sp_section["mom"] = {"provider": mom_prov, "model": mom_mod}
-            else:
-                sp_section.pop("mom", None)
+            sp_updates["mom"] = {"provider": mom_prov, "model": mom_mod} if (mom_prov and mom_mod) else _UNSET
 
             cur_sp_fb = sp_cur.get("mom_fallback") or {}
             fb_none_label = (
@@ -489,72 +615,67 @@ def run_setup(
                 say=say,
                 use_menu=use_menu,
             )
-            if fb_prov and fb_mod:
-                sp_section["mom_fallback"] = {"provider": fb_prov, "model": fb_mod}
-            else:
-                sp_section.pop("mom_fallback", None)
+            sp_updates["mom_fallback"] = {"provider": fb_prov, "model": fb_mod} if (fb_prov and fb_mod) else _UNSET
 
             say("\nOptional Superpowers settings (press Enter to keep default):")
-            sp_section["brainstorming_dir"] = _prompt_str(
+            sp_updates["brainstorming_dir"] = _prompt_str(
                 "Brainstorming directory", str(sp_cur["brainstorming_dir"]), ask
             )
-            sp_section["mom_advice_on_first_review_failure"] = _prompt_bool(
+            sp_updates["mom_advice_on_first_review_failure"] = _prompt_bool(
                 "Mom advice on 1st failed review", bool(sp_cur["mom_advice_on_first_review_failure"]), ask
             )
-            sp_section["mom_advice_timeout_s"] = _prompt_float(
+            sp_updates["mom_advice_timeout_s"] = _prompt_float(
                 "Mom advice timeout (seconds)", float(sp_cur["mom_advice_timeout_s"]), minimum=0.05, ask=ask
             )
-            sp_section["mom_advice_max_output_tokens"] = _prompt_int(
+            sp_updates["mom_advice_max_output_tokens"] = _prompt_int(
                 "Mom advice max output tokens", int(sp_cur["mom_advice_max_output_tokens"]), minimum=32, ask=ask
             )
-            sp_section["worker_review_failures_before_mom"] = _prompt_int(
+            sp_updates["worker_review_failures_before_mom"] = _prompt_int(
                 "Worker failed reviews before Mom takeover",
                 int(sp_cur["worker_review_failures_before_mom"]),
                 minimum=1,
                 ask=ask,
             )
-            sp_section["mom_failures_after_advice_before_human"] = _prompt_int(
+            sp_updates["mom_failures_after_advice_before_human"] = _prompt_int(
                 "Mom failed reviews (after advice) before human pause",
                 int(sp_cur["mom_failures_after_advice_before_human"]),
                 minimum=1,
                 ask=ask,
             )
-            raw["superpowers"] = sp_section
 
         elif args is not None and _has_explicit_flags(args):
             if args.mom is not None:
                 if args.mom.strip().lower() in {"inherit", "none", ""}:
-                    sp_section.pop("mom", None)
+                    sp_updates["mom"] = _UNSET
                 else:
                     p, m = _parse_route_spec(args.mom)
-                    sp_section["mom"] = {"provider": p, "model": m}
+                    sp_updates["mom"] = {"provider": p, "model": m}
             if args.alt_mom is not None:
                 if args.alt_mom.strip().lower() in {"inherit", "none", ""}:
-                    sp_section.pop("mom_fallback", None)
+                    sp_updates["mom_fallback"] = _UNSET
                 else:
                     p, m = _parse_route_spec(args.alt_mom)
-                    sp_section["mom_fallback"] = {"provider": p, "model": m}
+                    sp_updates["mom_fallback"] = {"provider": p, "model": m}
             if args.brainstorming_dir is not None and args.brainstorming_dir.strip():
-                sp_section["brainstorming_dir"] = args.brainstorming_dir.strip()
+                sp_updates["brainstorming_dir"] = args.brainstorming_dir.strip()
             if args.mom_advice_on_first_review_failure is not None:
-                sp_section["mom_advice_on_first_review_failure"] = bool(args.mom_advice_on_first_review_failure)
+                sp_updates["mom_advice_on_first_review_failure"] = bool(args.mom_advice_on_first_review_failure)
             if args.timeout is not None:
                 if args.timeout < 0.05:
                     raise ValueError("--timeout must be >= 0.05")
-                sp_section["mom_advice_timeout_s"] = float(args.timeout)
+                sp_updates["mom_advice_timeout_s"] = float(args.timeout)
             if args.max_tokens is not None:
                 if args.max_tokens < 32:
                     raise ValueError("--max-tokens must be >= 32")
-                sp_section["mom_advice_max_output_tokens"] = int(args.max_tokens)
+                sp_updates["mom_advice_max_output_tokens"] = int(args.max_tokens)
             if args.worker_fails_before_mom is not None:
                 if args.worker_fails_before_mom < 1:
                     raise ValueError("--worker-fails-before-mom must be >= 1")
-                sp_section["worker_review_failures_before_mom"] = int(args.worker_fails_before_mom)
+                sp_updates["worker_review_failures_before_mom"] = int(args.worker_fails_before_mom)
             if args.mom_fails_before_human is not None:
                 if args.mom_fails_before_human < 1:
                     raise ValueError("--mom-fails-before-human must be >= 1")
-                sp_section["mom_failures_after_advice_before_human"] = int(args.mom_fails_before_human)
-            raw["superpowers"] = sp_section
+                sp_updates["mom_failures_after_advice_before_human"] = int(args.mom_fails_before_human)
 
     except SetupCancelled:
         say("\nSetup cancelled; no changes written.")
@@ -563,23 +684,51 @@ def run_setup(
         say(f"Setup error: {exc}")
         return 1
 
-    eff = config.resolve_effective_mom_routes(raw)
-    routes_to_allow: list[tuple[str, str]] = []
-    if eff["mom_provider"] and eff["mom_model"]:
-        routes_to_allow.append((eff["mom_provider"], eff["mom_model"]))
-    if eff["mom_fallback_provider"] and eff["mom_fallback_model"]:
-        routes_to_allow.append((eff["mom_fallback_provider"], eff["mom_fallback_model"]))
+    saved_summaries: list[str] = []
+    not_enabled_profiles: list[str] = []
+    for prof in target_profiles:
+        prof_raw = dict(_hermes.load_profile_config(prof) or {})
+        if sp_updates:
+            prof_sp = dict(prof_raw.get("superpowers") or {}) if isinstance(prof_raw.get("superpowers"), dict) else {}
+            for k, v in sp_updates.items():
+                if v is _UNSET:
+                    prof_sp.pop(k, None)
+                else:
+                    prof_sp[k] = v
+            prof_raw["superpowers"] = prof_sp
 
-    if not routes_to_allow and not interactive and not (args is not None and _has_explicit_flags(args)):
-        say("No Mom provider/model configured yet. Run `hermes superpowers setup` interactively or `hermes calling-mom setup` first.")
-        return 1
+        eff = config.resolve_effective_mom_routes(prof_raw)
+        routes_to_allow: list[tuple[str, str]] = []
+        if eff["mom_provider"] and eff["mom_model"]:
+            routes_to_allow.append((eff["mom_provider"], eff["mom_model"]))
+        if eff["mom_fallback_provider"] and eff["mom_fallback_model"]:
+            routes_to_allow.append((eff["mom_fallback_provider"], eff["mom_fallback_model"]))
 
-    if routes_to_allow:
-        _sync_llm_allowlist(raw, routes_to_allow)
-    _hermes.save_config(raw)
+        if not routes_to_allow and not interactive and not (args is not None and _has_explicit_flags(args)):
+            say(
+                f"Profile '{prof}': no Mom provider/model configured yet. "
+                "Run `hermes superpowers setup` interactively or `hermes calling-mom setup` first."
+            )
+            return 1
 
-    summary_routes = ", ".join(f"{p}/{m}" for p, m in routes_to_allow) if routes_to_allow else "(none)"
-    say(f"Saved Superpowers config (LLM allowlist: {summary_routes}).")
+        if routes_to_allow:
+            _sync_llm_allowlist(prof_raw, routes_to_allow)
+        _hermes.save_profile_config(prof_raw, profile=prof)
+        enabled_list = ((prof_raw.get("plugins") or {}).get("enabled")) or []
+        if not (isinstance(enabled_list, list) and "superpowers" in enabled_list):
+            not_enabled_profiles.append(prof)
+        summary_routes = ", ".join(f"{p}/{m}" for p, m in routes_to_allow) if routes_to_allow else "(none)"
+        saved_summaries.append(f"{prof} [{summary_routes}]")
+
+    say(f"Saved Superpowers config for {len(saved_summaries)} profile(s): {'; '.join(saved_summaries)}.")
+    if interactive and not_enabled_profiles:
+        for prof in not_enabled_profiles:
+            cmd = (
+                "hermes plugins enable superpowers"
+                if prof == "default"
+                else f"hermes -p {prof} plugins enable superpowers"
+            )
+            say(f"  Tip: enable the plugin on '{prof}' with: {cmd}")
     return 0
 
 

@@ -47,10 +47,11 @@ hermes -p reviewer config set model.provider <provider> --force
 # Disable calling-mom on the reviewer profile so it does not supervise itself:
 hermes -p reviewer plugins disable calling-mom
 
-# 4. Run interactive Superpowers setup (pick Mom / Alt Mom provider+model, review thresholds,
-#    and grant plugins.entries.superpowers.llm access — pass `-p <profile>` if configuring a non-default profile)
+# 4. Run interactive Superpowers setup
+#    Without `-p`, shows a checkbox menu to pick which Hermes profiles to configure,
+#    then lets you pick Mom / Alt Mom provider+model, review thresholds, and grants LLM permissions.
 hermes superpowers setup
-# Or for a specific profile:
+# Or target a single profile directly (skips the profile checklist):
 # hermes -p <your-profile> superpowers setup
 
 # 5. Verify installation
@@ -60,7 +61,7 @@ hermes superpowers status
 
 ## Optional Configuration (`config.yaml`)
 
-Works out of the box by inheriting `calling_mom`'s Mom, Alt Mom, and `reviewer` configuration. Run `hermes superpowers setup` interactively (or with flags like `--mom`, `--alt-mom`, `--timeout`, `--non-interactive`) or edit `config.yaml` directly:
+Works out of the box by inheriting `calling_mom`'s Mom, Alt Mom, and `reviewer` configuration. Run `hermes superpowers setup` interactively (or with flags like `--profiles`, `--mom`, `--alt-mom`, `--timeout`, `--non-interactive`) or edit `config.yaml` directly:
 
 ```yaml
 superpowers:
