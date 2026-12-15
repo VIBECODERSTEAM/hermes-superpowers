@@ -629,17 +629,41 @@ def _setup_missing_reviewer_profile(
 def _setup_calling_mom_step(
     target_profiles: list[str],
     *,
+    reviewer_profiles: set[str],
     default_mom: tuple[str, str] | None,
     default_fallback: tuple[str, str] | None,
     interactive: bool,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
 ) -> None:
-    """Check if calling-mom is installed; prompt to install and tune it using superpowers.mom defaults."""
+    """Check if calling-mom is installed; prompt to install and tune it using superpowers.mom defaults.
+
+    Reviewer profiles (and profiles where ``calling-mom`` is explicitly disabled) are always
+    excluded so an independent reviewer never supervises itself.
+    """
     if not interactive:
         return
 
-    baseline = target_profiles[0]
+    excluded_lower = {p.strip().lower() for p in reviewer_profiles if p and p.strip()}
+    eligible_profiles: list[str] = []
+    for prof in target_profiles:
+        cfg = _hermes.load_profile_config(prof) or {}
+        cm_r = config.read_calling_mom_routes(cfg)
+        if cm_r["reviewer_profile"]:
+            excluded_lower.add(cm_r["reviewer_profile"].strip().lower())
+    for prof in target_profiles:
+        if prof.strip().lower() in excluded_lower:
+            continue
+        cfg = _hermes.load_profile_config(prof) or {}
+        disabled_plugins = ((cfg.get("plugins") or {}).get("disabled")) or []
+        if isinstance(disabled_plugins, list) and "calling-mom" in disabled_plugins:
+            continue
+        eligible_profiles.append(prof)
+
+    if not eligible_profiles:
+        return
+
+    baseline = eligible_profiles[0]
     cm_installed = _hermes.plugin_installed("calling-mom", profile=baseline)
     just_installed = False
 
@@ -655,15 +679,15 @@ def _setup_calling_mom_step(
         else:
             return
 
-    # Determine which target profiles still need calling-mom configured
+    # Determine which eligible (non-reviewer) target profiles still need calling-mom configured
     unconfigured: list[str] = []
-    for prof in target_profiles:
+    for prof in eligible_profiles:
         cfg = _hermes.load_profile_config(prof) or {}
         cm_r = config.read_calling_mom_routes(cfg)
         if not (cm_r["mom_provider"] and cm_r["mom_model"]):
             unconfigured.append(prof)
 
-    profiles_to_tune = list(target_profiles) if just_installed else unconfigured
+    profiles_to_tune = list(eligible_profiles) if just_installed else unconfigured
     if not profiles_to_tune:
         return
 
@@ -923,6 +947,7 @@ def run_setup(
         )
         _setup_calling_mom_step(
             target_profiles,
+            reviewer_profiles={reviewer_name},
             default_mom=default_mom,
             default_fallback=default_fallback,
             interactive=interactive,

@@ -562,6 +562,52 @@ def test_cli_setup_tunes_already_installed_calling_mom_when_unconfigured_using_s
     ]
 
 
+def test_cli_setup_never_enables_or_tunes_calling_mom_on_reviewer_profile(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    profile_configs = {
+        "default": {},
+        "coder": {},
+        "reviewer": {"plugins": {"disabled": ["calling-mom"]}},
+    }
+    enabled_calls: list[tuple[str, str | None]] = []
+    cm_setup_calls: list[str] = []
+
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: None)
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "default")
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "coder", "reviewer"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "default", {})))
+    monkeypatch.setattr(
+        _hermes,
+        "save_profile_config",
+        lambda cfg, profile=None: profile_configs.__setitem__(profile or "default", dict(cfg)),
+    )
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: True)
+    monkeypatch.setattr(_hermes, "enable_plugin", lambda slug, profile=None: (enabled_calls.append((slug, profile)), True)[1])
+    monkeypatch.setattr(
+        _hermes,
+        "run_calling_mom_setup",
+        lambda profile, *, mom=None, fallback=None, interactive=False: (cm_setup_calls.append(profile), True)[1],
+    )
+
+    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+    monkeypatch.setattr(_hermes, "has_checklist", lambda: False)
+
+    # User checks BOTH coder (#2) AND reviewer (#3), sets Mom, then says "y" to tune calling-mom
+    answers = iter(["2,3", "1", "1", "2", "", "", "", "", "", "", "y"])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    assert rc == 0
+
+    assert cm_setup_calls == ["coder"]
+    assert ("calling-mom", "reviewer") not in enabled_calls
+
+
 def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_tools_exists(
     mock_ctx, monkeypatch
 ):
