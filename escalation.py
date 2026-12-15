@@ -54,6 +54,12 @@ _CALLING_MOM_OWN_PREFIXES = (
 _EXPLICIT_HUMAN_RETRY_RE = re.compile(
     r"(?im)^\s*(?:/retry\b|/reset-retries\b|\[retry\]|\[reset\]|\[you via calling-mom\])"
 )
+_MAX_TOKENS_ERR_RE = re.compile(
+    r"(?i)(?:max[_\s-]?output[_\s-]?tokens|max[_\s-]?tokens|output\s+token\s+limit|"
+    r"finish[_\s-]?reason[\"':=\s]+length|stop[_\s-]?reason[\"':=\s]+max[_\s-]?tokens|"
+    r"incomplete[_\s-]?reason[\"':=\s]+max[_\s-]?output[_\s-]?tokens)"
+)
+_MAX_TOKENS_REASONS = {"length", "max_tokens", "max_output_tokens"}
 _MOM_FIRST_REVIEW_SYSTEM = (
     "You are Mom, a senior engineering advisor helping a worker agent address its first code "
     "review rejection on a Kanban card. Do NOT take over the task and do NOT suggest delegating "
@@ -181,9 +187,15 @@ def analyze_card_reviews(
 
     sp_marker = f"[superpowers/mom-advice:rev-{latest_rev_id}]" if latest_rev_id is not None else ""
     sp_timeout_marker = f"[superpowers/mom-advice-timeout:rev-{latest_rev_id}]" if latest_rev_id is not None else ""
+    sp_error_marker = f"[superpowers/mom-advice-error:rev-{latest_rev_id}]" if latest_rev_id is not None else ""
     has_sp_advice = bool(
         latest_rev_id is not None
-        and any(sp_marker in (c.body or "") or sp_timeout_marker in (c.body or "") for c in comments)
+        and any(
+            sp_marker in (c.body or "")
+            or sp_timeout_marker in (c.body or "")
+            or sp_error_marker in (c.body or "")
+            for c in comments
+        )
     )
     has_cm_advice_since_latest = bool(
         latest_rev_id is not None
@@ -229,6 +241,100 @@ def _build_first_review_messages(task: Any, comments: list[Any]) -> list[dict[st
     ]
 
 
+def _detect_max_tokens_exhausted(
+    res: Any = None,
+    exc: BaseException | None = None,
+    *,
+    max_tokens: int,
+) -> str | None:
+    """Detect when Mom exhausted ``max_tokens`` / ``max_output_tokens`` (reasoning starvation, truncation, or provider error)."""
+    if exc is not None:
+        msg = str(exc)
+        if _MAX_TOKENS_ERR_RE.search(msg):
+            return f"provider reported max_tokens exhaustion ({type(exc).__name__}: {msg[:180]})"
+        return None
+    if res is None:
+        return None
+
+    audit = getattr(res, "audit", None)
+    audit_dict = audit if isinstance(audit, dict) else {}
+    for attr in ("finish_reason", "stop_reason", "incomplete_reason"):
+        raw_reason = getattr(res, attr, None)
+        if raw_reason is None:
+            raw_reason = audit_dict.get(attr)
+        reason_s = str(raw_reason or "").strip().lower()
+        if reason_s in _MAX_TOKENS_REASONS:
+            return f"response stopped due to {attr}={reason_s!r} at max_tokens={max_tokens}"
+
+    usage = getattr(res, "usage", None)
+    try:
+        out_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+    except (TypeError, ValueError):
+        out_tokens = 0
+    text = (getattr(res, "text", None) or "").strip()
+    if max_tokens > 0 and out_tokens >= max_tokens:
+        if not text:
+            return (
+                f"empty reply after consuming {out_tokens}/{max_tokens} output tokens "
+                "(likely exhausted by reasoning tokens)"
+            )
+        return f"output hit max_tokens ceiling ({out_tokens}/{max_tokens} output tokens — likely truncated)"
+    if max_tokens > 0 and not text and out_tokens >= max(1, int(max_tokens * 0.95)):
+        return (
+            f"empty reply after consuming {out_tokens}/{max_tokens} output tokens "
+            "(likely exhausted by reasoning tokens)"
+        )
+    return None
+
+
+def _escalate_max_tokens_error_to_human(
+    *,
+    board: str | None,
+    task_id: str,
+    rev_id: int,
+    provider: str,
+    model: str,
+    max_tokens: int,
+    reason: str,
+) -> None:
+    """Record the max_tokens failure on the card and block it for human config remediation."""
+    logger.error(
+        "superpowers: Mom first-review advice hit max_tokens (%d) on %s/%s for %s: %s",
+        max_tokens,
+        provider,
+        model,
+        task_id,
+        reason,
+    )
+    with _hermes.connect_board(board) as conn:
+        marker = f"[superpowers/mom-advice-error:rev-{rev_id}]"
+        existing = _hermes.list_comments(conn, task_id)
+        if not any(marker in (c.body or "") for c in existing):
+            _hermes.add_comment(
+                conn,
+                task_id,
+                author="superpowers",
+                body=(
+                    f"{marker} Mom ({provider}/{model}) exhausted `mom_advice_max_output_tokens={max_tokens}`: "
+                    f"{reason}.\n"
+                    "Did NOT fall back to Alt Mom because switching models with the same output-token ceiling "
+                    "would hit the same configuration issue.\n"
+                    "Action required: increase `superpowers.mom_advice_max_output_tokens` "
+                    "(e.g. `hermes superpowers setup --max-tokens 8000` or in `config.yaml`), "
+                    "then unblock this card or post `/retry`."
+                ),
+            )
+        _hermes.block_card(
+            conn,
+            task_id,
+            reason=(
+                f"Mom ({provider}/{model}) exhausted mom_advice_max_output_tokens={max_tokens} ({reason}). "
+                "Raise superpowers.mom_advice_max_output_tokens and unblock or post /retry."
+            ),
+            kind="needs_input",
+        )
+
+
 def _run_mom_advisory_bg(
     ctx: Any,
     *,
@@ -245,7 +351,7 @@ def _run_mom_advisory_bg(
     alt_mom_provider: str = "",
     alt_mom_model: str = "",
 ) -> None:
-    """Execute Mom-only LLM call (falling back to Alt Mom if primary fails) and persist result."""
+    """Execute Mom-only LLM call (falling back to Alt Mom on transient failures; escalating max_tokens errors to human)."""
     try:
         llm = getattr(ctx, "llm", None)
         if llm is None or not hasattr(llm, "complete"):
@@ -271,6 +377,19 @@ def _run_mom_advisory_bg(
                     timeout=remaining_t,
                     purpose="superpowers-review-advice",
                 )
+                max_tok_reason = _detect_max_tokens_exhausted(res=res, max_tokens=max_tokens)
+                if max_tok_reason:
+                    _escalate_max_tokens_error_to_human(
+                        board=board,
+                        task_id=task_id,
+                        rev_id=rev_id,
+                        provider=prov,
+                        model=mod,
+                        max_tokens=max_tokens,
+                        reason=max_tok_reason,
+                    )
+                    state.finish_advisory(key, "config_error", note=max_tok_reason)
+                    return
                 candidate = (getattr(res, "text", None) or "").strip()
                 if candidate:
                     text = candidate
@@ -278,6 +397,19 @@ def _run_mom_advisory_bg(
                     break
                 last_err = f"empty reply from {prov}/{mod}"
             except Exception as exc:
+                max_tok_reason = _detect_max_tokens_exhausted(exc=exc, max_tokens=max_tokens)
+                if max_tok_reason:
+                    _escalate_max_tokens_error_to_human(
+                        board=board,
+                        task_id=task_id,
+                        rev_id=rev_id,
+                        provider=prov,
+                        model=mod,
+                        max_tokens=max_tokens,
+                        reason=max_tok_reason,
+                    )
+                    state.finish_advisory(key, "config_error", note=max_tok_reason)
+                    return
                 last_err = f"{type(exc).__name__}: {str(exc)[:160]}"
                 logger.warning(
                     "superpowers: Mom first-review advice attempt %d (%s/%s) failed for %s: %s",
@@ -372,6 +504,8 @@ def request_mom_first_review_advice(
     status = latest.get("status")
     if finished and status == "completed":
         return "mom_advice_posted"
+    if finished and status == "config_error":
+        return "blocked_max_tokens_error"
     if status == "timed_out" or time.time() >= float(latest.get("deadline_at") or 0.0):
         state.finish_advisory(key, "timed_out", note="timeout reached")
         return "mom_advice_timed_out"
@@ -649,7 +783,7 @@ def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: An
             if rec.get("status") == "timed_out":
                 _record_timeout_note_once(conn, task_id, rev_id, timeout_s)
                 return None
-            if rec.get("status") in {"completed", "failed"}:
+            if rec.get("status") in {"completed", "failed", "config_error"}:
                 return None
 
             # Still pending: wait only for remaining share of this single hook slice and overall deadline
@@ -660,7 +794,7 @@ def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: An
             )
             while time.monotonic() < slice_end:
                 cur = state.get_advisory(key)
-                if cur is None or cur.get("status") in {"completed", "timed_out", "failed"}:
+                if cur is None or cur.get("status") in {"completed", "timed_out", "failed", "config_error"}:
                     if cur and cur.get("status") == "timed_out":
                         _record_timeout_note_once(conn, task_id, rev_id, timeout_s)
                     return None
@@ -668,7 +802,7 @@ def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: An
 
             # Re-check after bounded wait slice
             cur = state.get_advisory(key)
-            if cur is None or cur.get("status") in {"completed", "failed"}:
+            if cur is None or cur.get("status") in {"completed", "failed", "config_error"}:
                 return None
             if cur.get("status") == "timed_out" or time.time() >= deadline_at:
                 state.finish_advisory(key, "timed_out", note="deadline reached in pre_tool_call")

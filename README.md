@@ -73,8 +73,8 @@ superpowers:
     model: ""
   brainstorming_dir: "brainstorming"
   mom_advice_on_first_review_failure: true
-  mom_advice_timeout_s: 15.0                  # Configurable timeout; bounded per hook slice; fails open
-  mom_advice_max_output_tokens: 500
+  mom_advice_timeout_s: 120.0                 # Configurable timeout; bounded per hook slice; fails open
+  mom_advice_max_output_tokens: 4000          # Includes reasoning tokens; blocks for human if exhausted
   worker_review_failures_before_mom: 2
   mom_failures_after_advice_before_human: 2
 ```

@@ -26,7 +26,8 @@ def test_config_merges_and_validates_configurable_timeout():
     import config
 
     default_cfg = config.load_superpowers_config({})
-    assert default_cfg["mom_advice_timeout_s"] == 15.0
+    assert default_cfg["mom_advice_timeout_s"] == 120.0
+    assert default_cfg["mom_advice_max_output_tokens"] == 4000
     assert default_cfg["worker_review_failures_before_mom"] == 2
     assert default_cfg["mom_failures_after_advice_before_human"] == 2
 
@@ -47,12 +48,14 @@ def test_config_merges_and_validates_configurable_timeout():
         {
             "superpowers": {
                 "mom_advice_timeout_s": -5,
+                "mom_advice_max_output_tokens": 10,
                 "worker_review_failures_before_mom": True,
                 "mom_failures_after_advice_before_human": "bad",
             }
         }
     )
-    assert invalid["mom_advice_timeout_s"] == 15.0
+    assert invalid["mom_advice_timeout_s"] == 120.0
+    assert invalid["mom_advice_max_output_tokens"] == 4000
     assert invalid["worker_review_failures_before_mom"] == 2
     assert invalid["mom_failures_after_advice_before_human"] == 2
 

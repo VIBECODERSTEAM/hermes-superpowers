@@ -9,8 +9,8 @@ DEFAULTS: dict[str, Any] = {
     "mom": {"provider": "", "model": ""},
     "mom_fallback": {"provider": "", "model": ""},
     "mom_advice_on_first_review_failure": True,
-    "mom_advice_timeout_s": 15.0,
-    "mom_advice_max_output_tokens": 500,
+    "mom_advice_timeout_s": 120.0,
+    "mom_advice_max_output_tokens": 4000,
     "worker_review_failures_before_mom": 2,
     "mom_failures_after_advice_before_human": 2,
 }

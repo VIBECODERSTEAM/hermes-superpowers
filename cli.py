@@ -67,13 +67,13 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         "--timeout",
         type=float,
         default=None,
-        help="Mom advice timeout in seconds (default: 15.0)",
+        help="Mom advice timeout in seconds (default: 120.0)",
     )
     sp_setup.add_argument(
         "--max-tokens",
         type=int,
         default=None,
-        help="Max output tokens for Mom advice (default: 500)",
+        help="Max output tokens for Mom advice (default: 4000)",
     )
     sp_setup.add_argument(
         "--worker-fails-before-mom",

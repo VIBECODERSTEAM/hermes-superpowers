@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 _THREAD_LOCK = threading.Lock()
-_TERMINAL_STATUSES = {"completed", "timed_out", "failed"}
+_TERMINAL_STATUSES = {"completed", "timed_out", "failed", "config_error"}
 _MAX_ENTRIES = 500
 
 

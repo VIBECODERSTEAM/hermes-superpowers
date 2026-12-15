@@ -533,3 +533,76 @@ def test_first_failed_review_uses_alt_mom_fallback_when_primary_mom_fails(fake_h
     assert mock_ctx.llm.calls[1]["model"] == "gpt-4.1-mini"
     comments = fake_hermes_env.db.list_comments(conn, tid)
     assert any("Alt Mom advice" in c.body and "openai/gpt-4.1-mini" in c.body for c in comments)
+
+
+def test_max_tokens_exhausted_empty_reply_does_not_fallback_to_alt_mom_and_blocks_for_human(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    fake_hermes_env.config["superpowers"]["mom_advice_max_output_tokens"] = 500
+    fake_hermes_env.config["superpowers"]["mom_fallback"] = {
+        "provider": "openai",
+        "model": "gpt-4.1-mini",
+    }
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:mt1] [Task 1/1] Reasoning cap [review]")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Edge case missing")
+
+    def _starved_reasoning(**kwargs):
+        return SimpleNamespace(
+            text="",
+            model=kwargs["model"],
+            usage=SimpleNamespace(input_tokens=100, output_tokens=500, cost_usd=0.002),
+        )
+
+    mock_ctx.llm.handler = _starved_reasoning
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default", in_hook=True)
+    assert res["action"] == "blocked_max_tokens_error"
+    # MUST NOT switch to Alt Mom with the same max_tokens limit
+    assert len(mock_ctx.llm.calls) == 1
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.status == "blocked"
+    assert task.block_kind == "needs_input"
+    assert "max_output_tokens" in (task.block_reason or "") or "max_tokens" in (task.block_reason or "")
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    assert any("[superpowers/mom-advice-error:rev-" in c.body and "mom_advice_max_output_tokens" in c.body for c in comments)
+
+
+def test_max_tokens_truncated_or_provider_error_blocks_for_human_without_alt_mom_fallback(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    fake_hermes_env.config["superpowers"]["mom_advice_max_output_tokens"] = 500
+    fake_hermes_env.config["superpowers"]["mom_fallback"] = {
+        "provider": "openai",
+        "model": "gpt-4.1-mini",
+    }
+
+    # Case A: finish_reason="length" with partial text
+    conn, tid1 = _create_impl_card(fake_hermes_env, title="[plan:mt2] [Task 1/2] Truncated [review]")
+    fake_hermes_env.db.request_changes(conn, tid1, reason="Fix race")
+    mock_ctx.llm.handler = lambda **kwargs: SimpleNamespace(
+        text="Partial truncated advi",
+        model=kwargs["model"],
+        finish_reason="length",
+        usage=SimpleNamespace(input_tokens=100, output_tokens=500, cost_usd=0.002),
+    )
+    res1 = escalation.process_card_escalation(mock_ctx, conn, tid1, board="default", in_hook=True)
+    assert res1["action"] == "blocked_max_tokens_error"
+    assert len(mock_ctx.llm.calls) == 1
+    assert fake_hermes_env.db.get_task(conn, tid1).status == "blocked"
+
+    # Case B: provider raises max_output_tokens error
+    mock_ctx.llm.calls.clear()
+    _, tid2 = _create_impl_card(fake_hermes_env, title="[plan:mt2] [Task 2/2] Provider error [review]")
+    fake_hermes_env.db.request_changes(conn, tid2, reason="Fix lock")
+
+    def _raise_max_tokens(**kwargs):
+        raise RuntimeError("Response incomplete: max_output_tokens limit reached")
+
+    mock_ctx.llm.handler = _raise_max_tokens
+    res2 = escalation.process_card_escalation(mock_ctx, conn, tid2, board="default", in_hook=True)
+    assert res2["action"] == "blocked_max_tokens_error"
+    assert len(mock_ctx.llm.calls) == 1
+    assert fake_hermes_env.db.get_task(conn, tid2).status == "blocked"
