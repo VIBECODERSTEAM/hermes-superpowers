@@ -10,7 +10,7 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 
 ![Superpowers for Hermes — End-to-End Workflow](assets/how-it-works.jpg)
 
-1. **Interactive Chat (`superpowers:using-superpowers` / `/using-superpowers`):** Auto-creates a project Kanban board if missing, tracks interactive human stages with protected milestone cards (`[brainstorming]` → `.superpowers/attachments/IDEA.MD`; `[planning]` → `.superpowers/attachments/DESIGN.MD` + `PLAN.MD`), supports fresh-session handoffs (`superpowers:refresh-session`), and recalls durable conventions from **Mnemosyne**.
+1. **Interactive Chat (`superpowers:using-superpowers` / `/using-superpowers`):** Auto-creates a project Kanban board if missing, tracks interactive human stages with protected milestone cards (`[brainstorming]` → `.superpowers/attachments/IDEA.MD`; `[planning]` → `.superpowers/attachments/DESIGN.MD` + `PLAN.MD`), and recalls durable conventions from **Mnemosyne**. When Brainstorming finishes, you can continue Design & Planning in the same window or hand off to a fresh session (optionally on a stronger model) via `superpowers:refresh-session`.
 2. **Sequential Kanban Tasks (`superpowers_publish_plan`):** Publishes `Task 1 [review] → Task 2 [review] → … → Task N [review]` on a single shared git worktree (`dir:<worktree>`). On review rejections, everything stays inside the **same card**:
    - **1st failed review:** Mom posts second-opinion advice (no execution takeover, no Olymp) and the worker retries.
    - **2nd failed review:** The card's execution model escalates to Mom-grade while preserving prompt-cache prefixes and full history.
@@ -18,6 +18,7 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
    - **Explicit human resume:** Resets retry counters without losing prior history or advice.
 3. **Final Whole-Branch Review (`[crit] [review]`):** Runs the full test suite (`verify:`) and hands the whole branch off to the independent `reviewer` profile for sign-off.
 4. **Human Decision Gate (`[Decision] [human] [local-only]`):** Pauses cleanly for your explicit choice (`finishing-a-development-branch`): **(1) Merge locally**, **(2) Push & PR**, **(3) Keep branch**, or **(4) Discard**.
+5. **Session Refresh & Resume (`superpowers:refresh-session` / `/refresh-session`):** Any time a chat gets long (such as moving from Brainstorming to Planning, or polishing after the initial release), run `/refresh-session` to distill project context into a timestamped `.superpowers/handoffs/HANDOFF-YYYY-MM-DD_HHMMSS.md` + **Mnemosyne** and hard-lock the old window. The next new chat session in that project automatically loads the latest handoff with only stage-appropriate skills (dropping finished skills like `brainstorming`). To manually pick and resume any previous handoff checkpoint at any time, run `superpowers:refresh-session resume` (or `/refresh-session resume`).
 
 ## Key Features
 
