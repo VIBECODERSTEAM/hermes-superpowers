@@ -115,4 +115,6 @@ def test_real_skills_tree_builds_bootstraps_under_hermes_spill_limit():
     bs_skill = (ROOT / "skills" / "brainstorming" / "SKILL.md").read_text(encoding="utf-8")
     assert "Workspace & Git Repository Preflight" in bs_skill
     assert "git remote -v" in bs_skill
+    assert ".superpowers/inbox" in bs_skill
+    assert ".zip" in bs_skill.lower()
     assert (ROOT / "README.md").is_file()

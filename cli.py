@@ -115,7 +115,7 @@ def _cmd_status() -> int:
         f"{_fmt_route(routes['mom_fallback_provider'], routes['mom_fallback_model'], routes['mom_fallback_source'])}"
     )
     print(f"  Reviewer profile   : {routes['reviewer_profile'] or '(unset)'}")
-    print(f"  Project files      : .superpowers/attachments/ (cards) & .superpowers/handoffs/ (sessions)")
+    print(f"  Project files      : .superpowers/{{attachments,handoffs,inbox}}/")
     print(
         f"  1st-review advice  : {'enabled' if sp['mom_advice_on_first_review_failure'] else 'disabled'} "
         f"(timeout {sp['mom_advice_timeout_s']}s, max {sp['mom_advice_max_output_tokens']} tokens, "

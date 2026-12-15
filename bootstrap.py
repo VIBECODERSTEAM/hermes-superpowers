@@ -260,15 +260,30 @@ def make_pre_llm_hook(skills_dir: str):
                     started_sessions.add(sid_key)
                     board_verb = "Created" if res.get("board_created") else "Using existing"
                     card_verb = "Reusing active" if res.get("reused") else "Created"
+                    inbox_path = res.get("inbox_path") or ""
+                    inbox_files = res.get("inbox_files") or []
+                    if inbox_files:
+                        inbox_note = (
+                            f"Project inbox `{inbox_path}` contains files: {', '.join(f'`{f}`' for f in inbox_files[:12])}. "
+                            "Analyze them (and safely unzip any project `.zip` archives into the repo after confirming) during Step 0.\n"
+                        )
+                    elif inbox_path:
+                        inbox_note = (
+                            f"Project inbox `{inbox_path}` is ready and currently empty — during Step 0, if the user has not "
+                            "attached files yet, ask whether they want to drop files/zips into the inbox or attach them in chat before starting.\n"
+                        )
+                    else:
+                        inbox_note = ""
                     addon = (
                         "\n\n<SUPERPOWERS_BRAINSTORM_SESSION>\n"
                         f"{board_verb} project board `{res['board']}`. "
                         f"{card_verb} protected Brainstorming milestone card `{res['task_id']}` "
                         f"(`{res['title']}`) linked to `{res['idea_path']}`.\n"
+                        f"{inbox_note}"
                         "Interactive stages (brainstorming, design, planning) ALWAYS happen here in chat — "
                         "NEVER ask where design or planning should live.\n"
-                        'Load `skill_view("superpowers:brainstorming")` immediately, keep `IDEA.MD` updated on '
-                        "every Q&A turn, and when brainstorming is approved call "
+                        'Load `skill_view("superpowers:brainstorming")` immediately, run Step 0 (Inbox + Git Preflight), '
+                        "keep `IDEA.MD` updated on every Q&A turn, and when brainstorming is approved call "
                         "`superpowers_brainstorm_card(action='complete', task_id=...)` to mark "
                         "Brainstorming `done` and open the `[planning]` milestone card (with `DESIGN.MD` and `PLAN.MD`).\n"
                         "</SUPERPOWERS_BRAINSTORM_SESSION>"

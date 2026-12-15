@@ -18,7 +18,11 @@ def test_start_creates_protected_non_dispatchable_card_and_idea_file(fake_hermes
     assert res["ok"] is True
     task_id = res["task_id"]
     idea_path = project_dir / ".superpowers" / "attachments" / "IDEA.MD"
+    inbox_path = project_dir / ".superpowers" / "inbox"
     assert idea_path.is_file()
+    assert inbox_path.is_dir()
+    assert res["inbox_path"] == str(inbox_path.resolve())
+    assert res["inbox_files"] == []
     assert "Auth Redesign" in idea_path.read_text(encoding="utf-8")
 
     conn = fake_hermes_env.db.connection("default")
@@ -240,3 +244,24 @@ def test_complete_brainstorm_creates_protected_planning_milestone_card_and_publi
     assert plan_task_after.status == "done"
     assert default_design.as_uri() in (plan_task_after.body or "")
     assert default_plan.as_uri() in (plan_task_after.body or "")
+
+
+def test_start_reports_existing_files_dropped_in_project_inbox(fake_hermes_env, tmp_path):
+    import zipfile
+    import tools
+
+    project_dir = tmp_path / "proj-inbox"
+    inbox = project_dir / ".superpowers" / "inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "brief.md").write_text("# Brief\n", encoding="utf-8")
+    with zipfile.ZipFile(inbox / "starter.zip", "w") as zf:
+        zf.writestr("README.md", "# Starter\n")
+
+    res = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "start", "topic": "Imported App", "project_dir": str(project_dir)}
+        )
+    )
+    assert res["ok"] is True
+    assert res["inbox_path"] == str(inbox.resolve())
+    assert res["inbox_files"] == ["brief.md", "starter.zip"]

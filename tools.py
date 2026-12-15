@@ -19,6 +19,7 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 ATTACHMENTS_REL_DIR = Path(".superpowers") / "attachments"
 HANDOFFS_REL_DIR = Path(".superpowers") / "handoffs"
+INBOX_REL_DIR = Path(".superpowers") / "inbox"
 
 
 def attachments_dir(project_dir: Path | str) -> Path:
@@ -29,6 +30,22 @@ def attachments_dir(project_dir: Path | str) -> Path:
 def handoffs_dir(project_dir: Path | str) -> Path:
     """Hardcoded project directory for timestamped session handoff snapshots."""
     return (Path(project_dir).expanduser().resolve() / HANDOFFS_REL_DIR).resolve()
+
+
+def inbox_dir(project_dir: Path | str) -> Path:
+    """Hardcoded project inbox directory for initial specs, attachments, or starter .zip archives."""
+    return (Path(project_dir).expanduser().resolve() / INBOX_REL_DIR).resolve()
+
+
+def list_inbox_files(inbox_path: Path) -> list[str]:
+    """Return sorted relative file paths currently inside ``inbox_path`` (ignoring dotfiles)."""
+    if not inbox_path.is_dir():
+        return []
+    found: list[str] = []
+    for item in sorted(inbox_path.rglob("*")):
+        if item.is_file() and not any(part.startswith(".") for part in item.relative_to(inbox_path).parts):
+            found.append(item.relative_to(inbox_path).as_posix())
+    return found
 
 BRAINSTORM_CARD_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -253,6 +270,9 @@ def start_brainstorm_card(
     routes = config.read_calling_mom_routes()
     proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
     att_dir = attachments_dir(proj)
+    inbox_path = inbox_dir(proj)
+    inbox_path.mkdir(parents=True, exist_ok=True)
+    inbox_files = list_inbox_files(inbox_path)
     resolved_board, board_created = _hermes.ensure_project_board(proj, explicit_board=board)
     target_idea = (
         Path(idea_path).expanduser().resolve()
@@ -309,6 +329,8 @@ def start_brainstorm_card(
                 "reused": True,
                 "stage": stage_norm,
                 "idea_path": str(target_idea),
+                "inbox_path": str(inbox_path),
+                "inbox_files": inbox_files,
                 "title": existing.title,
             }
             if target_design:
@@ -337,6 +359,8 @@ def start_brainstorm_card(
         "reused": False,
         "stage": stage_norm,
         "idea_path": str(target_idea),
+        "inbox_path": str(inbox_path),
+        "inbox_files": inbox_files,
         "title": title,
     }
     if target_design:
