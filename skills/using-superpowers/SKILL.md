@@ -29,4 +29,4 @@ If there is even a 1% chance a skill applies to what you are doing, you MUST inv
 
 ## Platform Reference
 
-Hermes tool mapping lives in `references/hermes-tools.md` (already included in your session bootstrap). User instructions (`AGENTS.md`, `~/.hermes/SOUL.md`, direct user requests) take precedence over skills.
+Hermes tool mapping lives in `references/hermes-tools.md` (already included in your session bootstrap). Project and profile instructions (and direct user requests) take precedence over skills.

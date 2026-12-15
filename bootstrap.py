@@ -195,7 +195,10 @@ def make_pre_llm_hook(skills_dir: str):
 
         role = detect_role(
             platform=platform,
-            env=os.environ,
+            env={
+                "HERMES_KANBAN_TASK": os.environ.get("HERMES_KANBAN_TASK", ""),
+                "HERMES_PROFILE": os.environ.get("HERMES_PROFILE", ""),
+            },
             reviewer_profile=routes["reviewer_profile"],
             task_status=task_status,
         )
