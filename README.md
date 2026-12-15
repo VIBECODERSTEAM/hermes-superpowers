@@ -21,18 +21,12 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 
 ## Key Features
 
-- **Zero-Config `/using-superpowers` Integration:** Leaves Hermes's native `/using-superpowers` skill command unshadowed; `pre_llm_call` intercepts it deterministically to create `IDEA.MD` and a protected `[brainstorming] [human] [local-only]` Kanban card (`assignee=None`, `blocked/needs_input`) so workers and `calling-mom` never touch it.
-- **Deterministic Kanban Plan Publishing (`superpowers_publish_plan`):**
-  - Validates one shared plan git worktree (`dir:<worktree_path>`) and chains all implementation tasks strictly sequentially (`Task 1 -> ... -> Task N`) to prevent git index races. *(Isolated parallel worktrees are deferred in v1 until branch integration before Final Review is added.)*
-  - Sets `created_by="user"` and `[review]` + `verify:` lines on every task so `calling-mom` enforces verification and independent `reviewer` sign-off natively.
-  - Creates a `[crit] [review]` **Final Whole-Branch Review** card routed to the independent `reviewer` profile, followed by a protected `[Decision] [human] [local-only]` card that pauses for explicit human branch integration (`finishing-a-development-branch`).
-- **Non-Intrusive `calling-mom` Extension:**
-  - Preserves 100% of `calling-mom`'s native advisory (`same_error`, `loop`, `malformed`, critical file/command checks, pre-flight `HOLD`, `verify:`, `needs_input` answers) and Olymp advisory caps untouched.
-  - Extends `calling-mom` strictly for repeated `changes_requested` review rejections on the **same card**, with persistent restart-safe deduplication (`state.py`), configurable `mom_advice_timeout_s`, and a bounded `pre_tool_call` wait-or-timeout gate.
-  - Routine human comments/questions never reset escalation counters; only explicit human resume/retry interventions (manual unblock or `/retry` / `[retry]` / `[reset]` / `[you via calling-mom]`) reset counters while preserving 100% of card history.
-- **Cache-Friendly Role-Aware Bootstraps:** Static, byte-identical `< 9,000`-char bootstraps for **Chat Controller**, **Kanban Implementer**, and **Kanban Reviewer** (`platform="subagent"` receives `None`).
-- **Continuous Mnemosyne & Scoped Advanced Delegation:** Recalls/stores only durable high-signal architectural knowledge in Mnemosyne (never routine task logs); uses `advanced-delegation` exclusively for interactive chat research and spec `builder-check`.
-- **Isolated Hermes API Boundary:** Every private Hermes import (`hermes_cli.*`, `agent.*`, `hermes_constants`) lives solely inside `_hermes.py` (enforced by AST tests).
+- **Chat Brainstorming with Board Visibility:** Run `/using-superpowers <topic>` in regular chat to design interactively while keeping a protected brainstorming card (`IDEA.MD`) visible on your Kanban board — safely ignored by workers and `calling-mom`.
+- **Plan-to-Kanban Execution:** Turns approved plans into a sequential chain of task cards on one shared git worktree, so each task builds cleanly on reviewed commits with zero git conflicts.
+- **Independent Review on Every Card:** Every task and the final whole-branch review run tests (`verify:`) and pass through an independent `reviewer` profile before moving forward.
+- **Smart `calling-mom` Review Escalation:** Keeps all native `calling-mom` and Olymp safeguards intact, while adding automatic review-failure recovery on the same card (Mom advice on failure #1 → Mom takeover on failure #2 → native Olymp advisory before asking you).
+- **Human-Controlled Finish:** Pauses cleanly once implementation and final review pass — nothing merges, pushes, or creates a PR without your approval.
+- **Fits Your Hermes Stack:** Uses **Mnemosyne** for durable project knowledge, **Advanced Delegation** for fast interactive research, and role-aware prompts tailored to Chat, Implementer, and Reviewer sessions.
 
 ## Installation & Setup
 
