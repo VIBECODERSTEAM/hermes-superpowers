@@ -281,17 +281,25 @@ def link_tasks(conn: Any, parent_id: str, child_id: str) -> None:
 
 
 def list_providers(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Authenticated providers and their models for interactive setup."""
+    """Authenticated providers and their full (uncapped) model catalogs for interactive setup."""
     try:
-        from hermes_cli.model_switch_providers import list_authenticated_providers
+        from hermes_cli import model_switch_providers as msp
 
         data = cfg if isinstance(cfg, dict) else load_config()
         model = data.get("model") if isinstance(data.get("model"), dict) else {}
-        rows = list_authenticated_providers(
-            current_provider=model.get("provider", ""),
-            user_providers=data.get("providers"),
-            max_models=40,
-        )
+        custom_providers = data.get("custom_providers")
+        kwargs: dict[str, Any] = {
+            "current_provider": model.get("provider", ""),
+            "current_base_url": model.get("base_url", ""),
+            "current_model": model.get("default", ""),
+            "user_providers": data.get("providers"),
+            "custom_providers": custom_providers if isinstance(custom_providers, list) else None,
+            "max_models": None,
+        }
+        if hasattr(msp, "list_picker_providers"):
+            rows = msp.list_picker_providers(**kwargs)
+        else:
+            rows = msp.list_authenticated_providers(**kwargs, for_picker=True)
         return [
             {
                 "slug": str(r["slug"]),

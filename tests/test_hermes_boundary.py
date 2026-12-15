@@ -138,3 +138,28 @@ def test_redact_text_scrubs_url_credentials_even_without_hermes_redact():
     cleaned = _hermes.redact_text(raw)
     assert "supersecret" not in cleaned
     assert "https://alice:***@db.example.com/app" in cleaned
+
+
+def test_list_providers_requests_uncapped_picker_catalog(monkeypatch):
+    import sys
+    import types
+    import _hermes
+
+    captured: dict = {}
+
+    def _fake_picker(**kwargs):
+        captured.update(kwargs)
+        return [{"slug": "openai-codex", "name": "OpenAI Codex", "models": ["gpt-6.2-sol", "gpt-6-sol"]}]
+
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_pkg.__path__ = []
+    fake_msp = types.ModuleType("hermes_cli.model_switch_providers")
+    fake_msp.list_picker_providers = _fake_picker
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.model_switch_providers", fake_msp)
+
+    rows = _hermes.list_providers({"model": {"provider": "openai-codex", "default": "gpt-6.2-sol"}})
+    assert captured["max_models"] is None
+    assert captured["current_provider"] == "openai-codex"
+    assert captured["current_model"] == "gpt-6.2-sol"
+    assert rows[0]["models"] == ["gpt-6.2-sol", "gpt-6-sol"]
