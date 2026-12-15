@@ -52,17 +52,26 @@ Interactive Hermes Chat (/using-superpowers <topic>)
 ## Installation & Setup
 
 ```bash
-# 1. Install plugin from local path or git repo
-hermes plugins install C:\Superpowers\hermes-superpowers
+# 1. Install plugin from GitHub
+hermes plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers
 
-# 2. Configure Calling Mom (Mom model + independent reviewer profile) if not already set
+# 2. Configure Calling Mom (Mom / Olymp models) if not already set
 hermes calling-mom setup
-hermes profile create reviewer --clone-from default --no-alias
 
-# 3. Grant plugins.entries.superpowers.llm access to Calling Mom's Mom model for 1st-review advice
+# 3. Create the shared independent reviewer profile (used by calling-mom for `[review]` cards)
+#    Skip if you already have a `reviewer` profile or pointed `calling_mom.review.reviewer` at an existing strong profile.
+hermes profile create reviewer --clone-from <your-profile> --no-alias
+hermes -p reviewer config set model.default <strong-model> --force
+hermes -p reviewer config set model.provider <provider> --force
+# If cloned from a local-model profile, remove inherited local endpoint settings:
+#   model.base_url, model.api_key, model.api_mode
+# Disable calling-mom on the reviewer profile so it does not supervise itself:
+hermes -p reviewer plugins disable calling-mom
+
+# 4. Grant plugins.entries.superpowers.llm access to Calling Mom's Mom model for 1st-review advice
 hermes superpowers setup
 
-# 4. Verify installation
+# 5. Verify installation
 hermes superpowers doctor
 hermes superpowers status
 ```
