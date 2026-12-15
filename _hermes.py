@@ -467,8 +467,13 @@ def menu(
     search: list[str] | None = None,
 ) -> int | None:
     """Hermes's curses selector (arrow keys + `/` filter). Returns row index or None if cancelled."""
-    from hermes_cli.curses_ui import curses_radiolist
+    import sys
+    from hermes_cli.curses_ui import curses_radiolist, flush_stdin
 
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
     index = curses_radiolist(
         title,
         labels,
@@ -477,6 +482,11 @@ def menu(
         search_labels=search,
         cancel_returns=-1,
     )
+    flush_stdin()
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
     return None if index < 0 else int(index)
 
 

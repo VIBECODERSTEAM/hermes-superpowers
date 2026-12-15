@@ -497,6 +497,11 @@ def _sync_llm_allowlist(raw: dict[str, Any], routes_to_allow: list[tuple[str, st
     raw["plugins"] = plugins
 
 
+def _format_cmd_block(heading: str, commands: list[str]) -> str:
+    indented = "\n".join(f"         {cmd}" for cmd in commands)
+    return f"       {heading}\n\n{indented}"
+
+
 def _print_setup_recommendations(
     target_profile: str,
     prof_raw: dict[str, Any],
@@ -504,7 +509,7 @@ def _print_setup_recommendations(
     *,
     say: Callable[[str], Any],
 ) -> None:
-    """Print read-only health checks & exact commands for reviewer profile and calling-mom (never mutates)."""
+    """Print read-only health checks & exact indented commands (never mutates other profiles, no '#' comments)."""
     notes: list[str] = []
     prefix = _profile_cmd_prefix(target_profile)
 
@@ -512,14 +517,20 @@ def _print_setup_recommendations(
     if not _hermes.plugin_installed("superpowers", profile=target_profile):
         notes.append(
             f"[WARN] Plugin 'superpowers' is not installed on '{target_profile}'.\n"
-            f"       Run: {prefix} plugins install {_SUPERPOWERS_REPO}"
+            + _format_cmd_block(
+                f"To install superpowers on '{target_profile}' run:",
+                [f"{prefix} plugins install {_SUPERPOWERS_REPO}"],
+            )
         )
     else:
         enabled_list = ((prof_raw.get("plugins") or {}).get("enabled")) or []
         if not (isinstance(enabled_list, list) and "superpowers" in enabled_list):
             notes.append(
-                f"[TIP]  Enable 'superpowers' on '{target_profile}':\n"
-                f"       {prefix} plugins enable superpowers"
+                f"[TIP]  Plugin 'superpowers' is not enabled on '{target_profile}'.\n"
+                + _format_cmd_block(
+                    f"To enable superpowers on '{target_profile}' run:",
+                    [f"{prefix} plugins enable superpowers"],
+                )
             )
 
     # 2. Reviewer profile checks (read-only recommendations)
@@ -527,39 +538,65 @@ def _print_setup_recommendations(
     if not _hermes.profile_exists(reviewer_name):
         notes.append(
             f"[WARN] Independent reviewer profile '{reviewer_name}' was not found (required for strict [review] plans).\n"
-            f"       Create a clean profile and set up its strong model, superpowers, and optional mnemosyne:\n"
-            f"         hermes profile create {reviewer_name} --no-alias\n"
-            f"         hermes -p {reviewer_name} config set model.provider <provider> --force\n"
-            f"         hermes -p {reviewer_name} config set model.default <strong-model> --force\n"
-            f"         hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}\n"
-            f"         # Optional (if you use Mnemosyne): also set up mnemosyne in '{reviewer_name}' (e.g. mnemosyne-hermes install)"
+            + _format_cmd_block(
+                f"To create and configure '{reviewer_name}' run:",
+                [
+                    f"hermes profile create {reviewer_name} --no-alias",
+                    f"hermes -p {reviewer_name} config set model.provider <provider> --force",
+                    f"hermes -p {reviewer_name} config set model.default <strong-model> --force",
+                    f"hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}",
+                ],
+            )
+            + "\n\n"
+            + _format_cmd_block(
+                f"To install mnemosyne on '{reviewer_name}' (optional) run:",
+                [
+                    "mnemosyne-hermes install",
+                    f"hermes -p {reviewer_name} config set memory.provider mnemosyne",
+                ],
+            )
         )
     else:
         if not _hermes.plugin_installed("superpowers", profile=reviewer_name):
             notes.append(
-                f"[WARN] Reviewer profile '{reviewer_name}' does not have 'superpowers' installed (needed for Reviewer role & skills).\n"
-                f"       Run: hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"
+                f"[WARN] Reviewer profile '{reviewer_name}' does not have 'superpowers' installed.\n"
+                + _format_cmd_block(
+                    f"To install superpowers on '{reviewer_name}' run:",
+                    [f"hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"],
+                )
             )
         if not _hermes.plugin_installed("mnemosyne", profile=reviewer_name):
             notes.append(
                 f"[TIP]  Reviewer profile '{reviewer_name}' does not have 'mnemosyne' installed.\n"
-                f"       Optional: install mnemosyne in '{reviewer_name}' (e.g. mnemosyne-hermes install) so the reviewer can recall project conventions."
+                + _format_cmd_block(
+                    f"To install mnemosyne on '{reviewer_name}' run:",
+                    [
+                        "mnemosyne-hermes install",
+                        f"hermes -p {reviewer_name} config set memory.provider mnemosyne",
+                    ],
+                )
             )
         if _hermes.plugin_installed("calling-mom", profile=reviewer_name):
             notes.append(
-                f"[WARN] Plugin 'calling-mom' is installed in reviewer profile '{reviewer_name}' — an independent reviewer should NOT supervise itself.\n"
-                f"       Please uninstall it from '{reviewer_name}':\n"
-                f"         hermes -p {reviewer_name} plugins remove calling-mom"
+                f"[WARN] Plugin 'calling-mom' is installed on reviewer profile '{reviewer_name}'.\n"
+                + _format_cmd_block(
+                    f"To uninstall calling-mom from '{reviewer_name}' run:",
+                    [f"hermes -p {reviewer_name} plugins remove calling-mom"],
+                )
             )
 
     # 3. calling-mom checks on target profile (skipped if target profile itself is the reviewer profile)
     if target_profile.strip().lower() != reviewer_name.strip().lower():
         if not _hermes.plugin_installed("calling-mom", profile=target_profile):
             notes.append(
-                f"[WARN] Plugin 'calling-mom' is not installed on '{target_profile}' (handles worker supervision, review routing, and Olymp advisory).\n"
-                f"       Install and configure it:\n"
-                f"         {prefix} plugins install {_CALLING_MOM_REPO}\n"
-                f"         {prefix} calling-mom setup"
+                f"[WARN] Plugin 'calling-mom' is not installed on '{target_profile}'.\n"
+                + _format_cmd_block(
+                    f"To install and configure calling-mom on '{target_profile}' run:",
+                    [
+                        f"{prefix} plugins install {_CALLING_MOM_REPO}",
+                        f"{prefix} calling-mom setup",
+                    ],
+                )
             )
         else:
             cm = config.read_calling_mom_routes(prof_raw)
@@ -579,14 +616,22 @@ def _print_setup_recommendations(
                     hint_flags += f" --mom {sp_mom['provider']}/{sp_mom['model']}"
                     if sp_fb.get("provider") and sp_fb.get("model"):
                         hint_flags += f" --fallback {sp_fb['provider']}/{sp_fb['model']}"
-                cmd_lines = f"         {prefix} calling-mom setup"
+                blocks = [
+                    _format_cmd_block(
+                        f"To configure calling-mom on '{target_profile}' interactively run:",
+                        [f"{prefix} calling-mom setup"],
+                    )
+                ]
                 if hint_flags:
-                    cmd_lines += f"\n         # Or pre-fill from superpowers.mom:\n         {prefix} calling-mom setup{hint_flags}"
+                    blocks.append(
+                        _format_cmd_block(
+                            f"To configure calling-mom on '{target_profile}' pre-filled from superpowers.mom run:",
+                            [f"{prefix} calling-mom setup{hint_flags}"],
+                        )
+                    )
                 notes.append(
                     f"[WARN] Plugin 'calling-mom' is installed on '{target_profile}' but missing model configuration for: "
-                    f"{', '.join(missing_models)}.\n"
-                    f"       Configure it with:\n"
-                    f"{cmd_lines}"
+                    f"{', '.join(missing_models)}.\n" + "\n\n".join(blocks)
                 )
 
     if notes:
@@ -624,7 +669,7 @@ def run_setup(
                 "Note: Mom / Alt Mom chosen here are used for code-review failures only "
                 "(1st-failure advice & 2nd-failure takeover) and do NOT modify calling_mom's config."
             )
-            say("Choose 'Inherit from calling-mom' to reuse this profile's existing calling_mom Mom model.\n")
+            say("Choose 'Inherit from calling-mom' to reuse this profile's existing calling_mom Mom model.")
 
             with _hermes.scope_profile(target_profile):
                 providers = _hermes.list_providers(prof_raw)
@@ -648,6 +693,8 @@ def run_setup(
                 use_menu=use_menu,
             )
             sp_updates["mom"] = {"provider": mom_prov, "model": mom_mod} if (mom_prov and mom_mod) else _UNSET
+            if use_menu:
+                say(f"  Review-failure Mom     : {f'{mom_prov}/{mom_mod}' if (mom_prov and mom_mod) else cm_mom_label}")
 
             cur_sp_fb = sp_cur.get("mom_fallback") or {}
             fb_none_label = (
@@ -667,7 +714,13 @@ def run_setup(
                 use_menu=use_menu,
             )
             sp_updates["mom_fallback"] = {"provider": fb_prov, "model": fb_mod} if (fb_prov and fb_mod) else _UNSET
+            if use_menu:
+                say(f"  Review-failure Alt Mom : {f'{fb_prov}/{fb_mod}' if (fb_prov and fb_mod) else fb_none_label}")
 
+            try:
+                sys.stdout.flush()
+            except Exception:
+                pass
             say("\nOptional Superpowers settings (press Enter to keep default):")
             sp_updates["mom_advice_on_first_review_failure"] = _prompt_bool(
                 "Mom advice on 1st failed review", bool(sp_cur["mom_advice_on_first_review_failure"]), ask

@@ -425,7 +425,10 @@ def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating
     output = "\n".join(spoken)
     assert "hermes profile create reviewer --no-alias" in output
     assert "superpowers" in output.lower()
-    assert "mnemosyne" in output.lower()
+    assert "mnemosyne-hermes install" in output
+    assert "hermes -p reviewer config set memory.provider mnemosyne" in output
+    assert "#" not in output
+    assert output.count("Optional Superpowers settings") == 1
 
 
 def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, monkeypatch):
@@ -475,8 +478,10 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     assert rc == 0
     output = "\n".join(spoken)
     assert "hermes -p reviewer plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers" in output
-    assert "mnemosyne" in output.lower()
+    assert "mnemosyne-hermes install" in output
+    assert "hermes -p reviewer config set memory.provider mnemosyne" in output
     assert "hermes -p reviewer plugins remove calling-mom" in output
+    assert "#" not in output
 
 
 def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_hermes_env, monkeypatch):
@@ -519,6 +524,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     assert "[WARN]" in out_a
     assert "Mom" in out_a and "Alt Mom" in out_a and "Olymp" in out_a
     assert "hermes -p coder calling-mom setup" in out_a
+    assert "#" not in out_a
 
     # Case B: calling-mom NOT installed on coder
     installed_by_profile["coder"] = {"superpowers"}
