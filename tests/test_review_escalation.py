@@ -606,3 +606,52 @@ def test_max_tokens_truncated_or_provider_error_blocks_for_human_without_alt_mom
     assert res2["action"] == "blocked_max_tokens_error"
     assert len(mock_ctx.llm.calls) == 1
     assert fake_hermes_env.db.get_task(conn, tid2).status == "blocked"
+
+
+def test_context_length_exceeded_blocks_for_human_asking_for_bigger_context_window(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    fake_hermes_env.config["superpowers"]["mom_fallback"] = {
+        "provider": "openai",
+        "model": "gpt-4.1-mini",
+    }
+
+    # Case A: classic OpenAI / vLLM context_length_exceeded
+    conn, tid1 = _create_impl_card(fake_hermes_env, title="[plan:ctx] [Task 1/2] Big diff [review]")
+    fake_hermes_env.db.request_changes(conn, tid1, reason="Large refactor failed review")
+
+    def _raise_ctx_len(**kwargs):
+        raise RuntimeError(
+            "Error code: 400 - {'error': {'code': 'context_length_exceeded', "
+            "'message': 'This model maximum context length is 8192 tokens.'}}"
+        )
+
+    mock_ctx.llm.handler = _raise_ctx_len
+    res1 = escalation.process_card_escalation(mock_ctx, conn, tid1, board="default", in_hook=True)
+    assert res1["action"] == "blocked_context_length_error"
+    assert len(mock_ctx.llm.calls) == 1
+    t1 = fake_hermes_env.db.get_task(conn, tid1)
+    assert t1.status == "blocked"
+    assert t1.block_kind == "needs_input"
+    assert "context window" in (t1.block_reason or "").lower()
+    comments1 = fake_hermes_env.db.list_comments(conn, tid1)
+    assert any(
+        "[superpowers/mom-advice-error:rev-" in c.body and "larger context window" in c.body.lower()
+        for c in comments1
+    )
+
+    # Case B: message mentioning BOTH input length + max_tokens exceeding context limit -> classified as context_length
+    mock_ctx.llm.calls.clear()
+    _, tid2 = _create_impl_card(fake_hermes_env, title="[plan:ctx] [Task 2/2] Combined limit [review]")
+    fake_hermes_env.db.request_changes(conn, tid2, reason="Combined limit test")
+
+    def _raise_combined(**kwargs):
+        raise RuntimeError("input length and max_tokens exceed context limit: 12000 + 4000 > 8192")
+
+    mock_ctx.llm.handler = _raise_combined
+    res2 = escalation.process_card_escalation(mock_ctx, conn, tid2, board="default", in_hook=True)
+    assert res2["action"] == "blocked_context_length_error"
+    assert len(mock_ctx.llm.calls) == 1
+    assert fake_hermes_env.db.get_task(conn, tid2).status == "blocked"

@@ -54,6 +54,12 @@ _CALLING_MOM_OWN_PREFIXES = (
 _EXPLICIT_HUMAN_RETRY_RE = re.compile(
     r"(?im)^\s*(?:/retry\b|/reset-retries\b|\[retry\]|\[reset\]|\[you via calling-mom\])"
 )
+_CONTEXT_LENGTH_ERR_RE = re.compile(
+    r"(?i)(?:context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+(?:length|window)|"
+    r"max[_\s-]?context[_\s-]?(?:length|window)|exceeds?\s+(?:the\s+)?(?:model'?s?\s+)?context\s+(?:window|length|limit)|"
+    r"prompt\s+is\s+too\s+long|input\s+(?:length|tokens?).{0,40}exceed|too\s+many\s+input\s+tokens|"
+    r"context\s+window.{0,30}(?:exceeded|too\s+small|full|limit)|reduce\s+the\s+length\s+of\s+the\s+messages)"
+)
 _MAX_TOKENS_ERR_RE = re.compile(
     r"(?i)(?:max[_\s-]?output[_\s-]?tokens|max[_\s-]?tokens|output\s+token\s+limit|"
     r"finish[_\s-]?reason[\"':=\s]+length|stop[_\s-]?reason[\"':=\s]+max[_\s-]?tokens|"
@@ -241,6 +247,60 @@ def _build_first_review_messages(task: Any, comments: list[Any]) -> list[dict[st
     ]
 
 
+def _detect_context_length_exceeded(exc: BaseException | None) -> str | None:
+    """Detect when Mom's context window is too small to fit the card prompt/history."""
+    if exc is None:
+        return None
+    msg = str(exc)
+    if _CONTEXT_LENGTH_ERR_RE.search(msg):
+        return f"provider reported context window exceeded ({type(exc).__name__}: {msg[:180]})"
+    return None
+
+
+def _escalate_context_length_error_to_human(
+    *,
+    board: str | None,
+    task_id: str,
+    rev_id: int,
+    provider: str,
+    model: str,
+    reason: str,
+) -> None:
+    """Record context-window overflow on the card and block it so the human can choose a bigger-context model."""
+    logger.error(
+        "superpowers: Mom first-review advice exceeded context window on %s/%s for %s: %s",
+        provider,
+        model,
+        task_id,
+        reason,
+    )
+    with _hermes.connect_board(board) as conn:
+        marker = f"[superpowers/mom-advice-error:rev-{rev_id}]"
+        existing = _hermes.list_comments(conn, task_id)
+        if not any(marker in (c.body or "") for c in existing):
+            _hermes.add_comment(
+                conn,
+                task_id,
+                author="superpowers",
+                body=(
+                    f"{marker} Mom ({provider}/{model}) does not have a large enough context window "
+                    f"to send all card data: {reason}.\n"
+                    "Action required: configure a Mom model with a larger context window "
+                    "(e.g. `hermes superpowers setup` or update `calling_mom.mom` / `superpowers.mom`), "
+                    "then unblock this card or post `/retry`."
+                ),
+            )
+        _hermes.block_card(
+            conn,
+            task_id,
+            reason=(
+                f"Mom ({provider}/{model}) context window is too small for this card ({reason}). "
+                "Choose a model with a larger context window and unblock or post /retry."
+            ),
+            kind="needs_input",
+        )
+
+
 def _detect_max_tokens_exhausted(
     res: Any = None,
     exc: BaseException | None = None,
@@ -397,6 +457,18 @@ def _run_mom_advisory_bg(
                     break
                 last_err = f"empty reply from {prov}/{mod}"
             except Exception as exc:
+                ctx_reason = _detect_context_length_exceeded(exc)
+                if ctx_reason:
+                    _escalate_context_length_error_to_human(
+                        board=board,
+                        task_id=task_id,
+                        rev_id=rev_id,
+                        provider=prov,
+                        model=mod,
+                        reason=ctx_reason,
+                    )
+                    state.finish_advisory(key, "config_error", note=f"context_length: {ctx_reason}")
+                    return
                 max_tok_reason = _detect_max_tokens_exhausted(exc=exc, max_tokens=max_tokens)
                 if max_tok_reason:
                     _escalate_max_tokens_error_to_human(
@@ -408,7 +480,7 @@ def _run_mom_advisory_bg(
                         max_tokens=max_tokens,
                         reason=max_tok_reason,
                     )
-                    state.finish_advisory(key, "config_error", note=max_tok_reason)
+                    state.finish_advisory(key, "config_error", note=f"max_tokens: {max_tok_reason}")
                     return
                 last_err = f"{type(exc).__name__}: {str(exc)[:160]}"
                 logger.warning(
@@ -505,6 +577,9 @@ def request_mom_first_review_advice(
     if finished and status == "completed":
         return "mom_advice_posted"
     if finished and status == "config_error":
+        note = str(latest.get("note") or "")
+        if note.startswith("context_length:"):
+            return "blocked_context_length_error"
         return "blocked_max_tokens_error"
     if status == "timed_out" or time.time() >= float(latest.get("deadline_at") or 0.0):
         state.finish_advisory(key, "timed_out", note="timeout reached")
