@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 DEFAULTS: dict[str, Any] = {
-    "brainstorming_dir": "brainstorming",
     "mom": {"provider": "", "model": ""},
     "mom_fallback": {"provider": "", "model": ""},
     "mom_advice_on_first_review_failure": True,

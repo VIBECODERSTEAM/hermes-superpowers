@@ -807,8 +807,26 @@ def on_dispatch_tick(ctx: Any, board: str | None = None, **_: Any) -> None:
         logger.warning("superpowers: on_dispatch_tick failed on %s: %s", board, exc)
 
 
-def on_pre_tool(ctx: Any, tool_name: str = "", args: dict | None = None, **_: Any) -> dict[str, str] | None:
-    """Synchronized Worker Attempt-2 gate: wait for Mom's 1st-failure advice or definitive timeout."""
+def on_pre_tool(
+    ctx: Any,
+    tool_name: str = "",
+    args: dict | None = None,
+    session_id: str | None = None,
+    **_: Any,
+) -> dict[str, str] | None:
+    """Block further tool calls in a refreshed/closed session, and gate Worker Attempt-2 on Mom advice."""
+    sid = str(session_id or "").strip()
+    if sid:
+        closed = state.get_closed_session(sid)
+        if closed is not None:
+            return {
+                "action": "block",
+                "message": (
+                    "This session is closed after /refresh-session. "
+                    "Do not call additional tools — finish your brief closing handoff confirmation "
+                    "and ask the user to start a new chat session."
+                ),
+            }
     task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
     if not task_id or not _hermes.has_kanban_db():
         return None

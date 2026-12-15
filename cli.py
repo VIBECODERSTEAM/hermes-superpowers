@@ -41,11 +41,6 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Review-failure Alt Mom fallback route as PROVIDER/MODEL (or 'none' to clear)",
     )
-    sp_setup.add_argument(
-        "--brainstorming-dir",
-        default=None,
-        help="Directory for IDEA.MD brainstorming logs (default: brainstorming)",
-    )
     advice_grp = sp_setup.add_mutually_exclusive_group()
     advice_grp.add_argument(
         "--first-review-advice",
@@ -120,7 +115,7 @@ def _cmd_status() -> int:
         f"{_fmt_route(routes['mom_fallback_provider'], routes['mom_fallback_model'], routes['mom_fallback_source'])}"
     )
     print(f"  Reviewer profile   : {routes['reviewer_profile'] or '(unset)'}")
-    print(f"  Brainstorming dir  : {sp['brainstorming_dir']}")
+    print(f"  Project files      : .superpowers/attachments/ (cards) & .superpowers/handoffs/ (sessions)")
     print(
         f"  1st-review advice  : {'enabled' if sp['mom_advice_on_first_review_failure'] else 'disabled'} "
         f"(timeout {sp['mom_advice_timeout_s']}s, max {sp['mom_advice_max_output_tokens']} tokens, "
@@ -395,7 +390,6 @@ def _has_explicit_flags(args: Any) -> bool:
     flag_attrs = (
         "mom",
         "alt_mom",
-        "brainstorming_dir",
         "mom_advice_on_first_review_failure",
         "timeout",
         "max_tokens",
@@ -675,9 +669,6 @@ def run_setup(
             sp_updates["mom_fallback"] = {"provider": fb_prov, "model": fb_mod} if (fb_prov and fb_mod) else _UNSET
 
             say("\nOptional Superpowers settings (press Enter to keep default):")
-            sp_updates["brainstorming_dir"] = _prompt_str(
-                "Brainstorming directory", str(sp_cur["brainstorming_dir"]), ask
-            )
             sp_updates["mom_advice_on_first_review_failure"] = _prompt_bool(
                 "Mom advice on 1st failed review", bool(sp_cur["mom_advice_on_first_review_failure"]), ask
             )
@@ -713,8 +704,6 @@ def run_setup(
                 else:
                     p, m = _parse_route_spec(args.alt_mom)
                     sp_updates["mom_fallback"] = {"provider": p, "model": m}
-            if args.brainstorming_dir is not None and args.brainstorming_dir.strip():
-                sp_updates["brainstorming_dir"] = args.brainstorming_dir.strip()
             if args.mom_advice_on_first_review_failure is not None:
                 sp_updates["mom_advice_on_first_review_failure"] = bool(args.mom_advice_on_first_review_failure)
             if args.timeout is not None:

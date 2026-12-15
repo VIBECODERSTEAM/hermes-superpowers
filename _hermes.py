@@ -556,3 +556,13 @@ def plugin_installed(slug: str, *, profile: str | None = None) -> bool:
         except Exception:
             base = Path.home() / ".hermes"
     return (base / "plugins" / clean / "plugin.yaml").is_file()
+
+
+def get_current_session_id() -> str:
+    """Return the active Hermes session id when executing inside a turn, else empty string."""
+    try:
+        from gateway.session_context import get_current_session_id as _get_sid
+
+        return str(_get_sid() or "").strip()
+    except Exception:
+        return ""

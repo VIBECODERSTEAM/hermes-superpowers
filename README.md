@@ -10,7 +10,7 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 
 ![Superpowers for Hermes — End-to-End Workflow](assets/how-it-works.jpg)
 
-1. **Interactive Chat (`superpowers:using-superpowers` / `/using-superpowers`):** Auto-creates a project Kanban board if missing, tracks each interactive human stage with a protected milestone card (`[brainstorming]` → `IDEA.MD` & Spec → `[planning]` → Plan), and recalls durable conventions from **Mnemosyne**.
+1. **Interactive Chat (`superpowers:using-superpowers` / `/using-superpowers`):** Auto-creates a project Kanban board if missing, tracks interactive human stages with protected milestone cards (`[brainstorming]` → `.superpowers/attachments/IDEA.MD`; `[planning]` → `.superpowers/attachments/DESIGN.MD` + `PLAN.MD`), supports fresh-session handoffs (`superpowers:refresh-session`), and recalls durable conventions from **Mnemosyne**.
 2. **Sequential Kanban Tasks (`superpowers_publish_plan`):** Publishes `Task 1 [review] → Task 2 [review] → … → Task N [review]` on a single shared git worktree (`dir:<worktree>`). On review rejections, everything stays inside the **same card**:
    - **1st failed review:** Mom posts second-opinion advice (no execution takeover, no Olymp) and the worker retries.
    - **2nd failed review:** The card's execution model escalates to Mom-grade while preserving prompt-cache prefixes and full history.
@@ -21,7 +21,8 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 
 ## Key Features
 
-- **Chat Brainstorming & Planning with Board Visibility:** Interactive human stages always run in chat while keeping protected milestone cards (`[brainstorming]`, `[planning]`) linked to `IDEA.MD`, Spec, and Plan visible on your project's Kanban board — safely ignored by workers and `calling-mom`.
+- **Chat Brainstorming & Design/Planning with Board Visibility:** Interactive human stages always run in chat while keeping protected milestone cards (`[brainstorming]` → `IDEA.MD`, `[planning]` → `DESIGN.MD` + `PLAN.MD` under `.superpowers/attachments/`) visible on your project's Kanban board — safely ignored by workers and `calling-mom`.
+- **Fresh-Session Handoffs (`superpowers:refresh-session`):** Move Brainstorming → Planning into a clean session (even on a stronger model) or refresh a long polishing chat into a timestamped `.superpowers/handoffs/HANDOFF-*.md` + Mnemosyne notes. Hard-locks the old session so you can't drift, auto-loads only the skills needed for the current stage in the new window, and supports `superpowers:refresh-session resume` to pick any saved handoff.
 - **Plan-to-Kanban Execution:** Turns approved plans into a sequential chain of task cards on one shared git worktree, so each task builds cleanly on reviewed commits with zero git conflicts.
 - **Independent Review on Every Card:** Every task and the final whole-branch review run tests (`verify:`) and pass through an independent `reviewer` profile before moving forward.
 - **Smart `calling-mom` Review Escalation:** Keeps all native `calling-mom` and Olymp safeguards intact, while adding automatic review-failure recovery on the same card (Mom advice on failure #1 → Mom takeover on failure #2 → native Olymp advisory before asking you).
@@ -60,7 +61,6 @@ superpowers:
   mom_fallback:                               # Optional review-failures-only Alt Mom fallback
     provider: ""
     model: ""
-  brainstorming_dir: "brainstorming"
   mom_advice_on_first_review_failure: true
   mom_advice_timeout_s: 120.0                 # Configurable timeout; bounded per hook slice; fails open
   mom_advice_max_output_tokens: 4000          # Includes reasoning tokens; blocks for human if exhausted

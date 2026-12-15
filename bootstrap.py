@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:
-    from . import _hermes, config, tools
+    from . import _hermes, config, handoff, state, tools
 except ImportError:
     import _hermes
     import config
+    import handoff
+    import state
     import tools
 
 logger = logging.getLogger(__name__)
@@ -101,7 +103,8 @@ def _build_chat_bootstrap(skills_dir: str) -> str:
         "",
         "## Hermes Ecosystem Rules (Chat Controller)",
         "- **Interactive Stages ALWAYS Happen in This Chat Session:** Brainstorming, design/spec review, planning, and final branch decision ALWAYS take place interactively with the human right here in chat. NEVER ask where brainstorming or planning should live, and NEVER propose autonomous planner cards.",
-        "- **Project Board + Per-Stage Milestone Cards (`superpowers_brainstorm_card`):** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (reused if open, created if missing) linked to `IDEA.MD`. Keep `IDEA.MD` updated on every Q&A turn. When brainstorming/design is approved, mark `[brainstorming]` `done` — this automatically opens a new protected `[planning] [human] [local-only]` milestone card so you continue the planning interview in chat. Chat milestone cards only show progress & file links; workers and `calling-mom` never process them.",
+        "- **Project Board + Per-Stage Milestone Cards (`superpowers_brainstorm_card`):** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (reused if open, created if missing) linked to `.superpowers/attachments/IDEA.MD`. Keep `IDEA.MD` updated on every Q&A turn. When brainstorming is approved, mark `[brainstorming]` `done` — this automatically opens ONE protected `[planning] [human] [local-only]` milestone card linking both `.superpowers/attachments/DESIGN.MD` and `.superpowers/attachments/PLAN.MD`. Chat milestone cards only show progress & file links; workers and `calling-mom` never process them.",
+        "- **Fresh-Session Handoffs (`superpowers:refresh-session`):** When moving from Brainstorming to Planning in a fresh session (or refreshing a long polishing chat), load `skill_view(\"superpowers:refresh-session\")` to store durable decisions in Mnemosyne and write a timestamped `.superpowers/handoffs/HANDOFF-*.md` via `superpowers_session_handoff`.",
         "- **Kanban Plan Factory:** After plan approval, create ONE shared git worktree (`superpowers:using-git-worktrees`) and publish strictly sequential cards via `superpowers_publish_plan` (`superpowers:kanban-driven-development`), which also marks the `[planning]` milestone card `done`.",
         "- **Mnemosyne (Continuous, High-Signal Only):** Recall relevant architectural decisions, conventions, and past lessons whenever helpful; store ONLY durable knowledge (never routine task progress or execution chatter).",
         "- **Human Branch Finishing Gate:** Never auto-merge, auto-push, auto-PR, or delete the worktree; wait for the human to choose via `superpowers:finishing-a-development-branch` after Final Whole-Branch Review passes.",
@@ -212,17 +215,52 @@ def make_pre_llm_hook(skills_dir: str):
             return {"context": cached[role]} if is_first_turn else None
 
         # Interactive Chat Controller
-        sid = str(session_id or "__default__")
+        sid = str(session_id or "").strip()
+        if sid:
+            closed = state.get_closed_session(sid)
+            if closed is not None:
+                return {"action": "block", "message": handoff.format_closed_session_message(closed)}
+
+        sid_key = sid or "__default__"
+        refresh_mode, refresh_arg = handoff.detect_refresh_session_invocation(user_message)
         topic = detect_using_superpowers_invocation(user_message)
-        brainstorm_addon = ""
-        if topic and sid not in started_sessions and _hermes.has_kanban_db():
+        addon = ""
+
+        if refresh_mode == "resume":
+            if refresh_arg:
+                addon = (
+                    "\n\n<SUPERPOWERS_HANDOFF_RESUME>\n"
+                    f"The user explicitly requested resuming handoff `{refresh_arg}`.\n"
+                    f'Call `superpowers_session_handoff(action="load", handoff="{refresh_arg}")` now, '
+                    "load ONLY the returned `skills_to_load`, skip `skills_to_skip`, and confirm context is restored.\n"
+                    "</SUPERPOWERS_HANDOFF_RESUME>"
+                )
+            else:
+                addon = (
+                    "\n\n<SUPERPOWERS_HANDOFF_RESUME>\n"
+                    "The user explicitly invoked `superpowers:refresh-session resume`.\n"
+                    'Call `superpowers_session_handoff(action="list")` right now, present the timestamped '
+                    "handoff files (date/time, stage, status, summary), and ask which one to load via "
+                    '`superpowers_session_handoff(action="load", handoff=...)`.\n'
+                    "</SUPERPOWERS_HANDOFF_RESUME>"
+                )
+        elif refresh_mode == "refresh":
+            addon = (
+                "\n\n<SUPERPOWERS_REFRESH_SESSION>\n"
+                "The user invoked `/refresh-session`.\n"
+                'Load `skill_view("superpowers:refresh-session")` immediately, save durable architectural '
+                "decisions to Mnemosyne (if installed), and call `superpowers_session_handoff(action='create', ...)` "
+                "to write the timestamped handoff file and lock this session.\n"
+                "</SUPERPOWERS_REFRESH_SESSION>"
+            )
+        elif topic and sid_key not in started_sessions and _hermes.has_kanban_db():
             try:
                 res = tools.start_brainstorm_card(topic=topic)
                 if res.get("ok"):
-                    started_sessions.add(sid)
+                    started_sessions.add(sid_key)
                     board_verb = "Created" if res.get("board_created") else "Using existing"
                     card_verb = "Reusing active" if res.get("reused") else "Created"
-                    brainstorm_addon = (
+                    addon = (
                         "\n\n<SUPERPOWERS_BRAINSTORM_SESSION>\n"
                         f"{board_verb} project board `{res['board']}`. "
                         f"{card_verb} protected Brainstorming milestone card `{res['task_id']}` "
@@ -230,18 +268,30 @@ def make_pre_llm_hook(skills_dir: str):
                         "Interactive stages (brainstorming, design, planning) ALWAYS happen here in chat — "
                         "NEVER ask where design or planning should live.\n"
                         'Load `skill_view("superpowers:brainstorming")` immediately, keep `IDEA.MD` updated on '
-                        "every Q&A turn, and when the design spec is approved call "
-                        "`superpowers_brainstorm_card(action='complete', task_id=..., spec_path=...)` to mark "
-                        "Brainstorming `done` and open the `[planning]` milestone card.\n"
+                        "every Q&A turn, and when brainstorming is approved call "
+                        "`superpowers_brainstorm_card(action='complete', task_id=...)` to mark "
+                        "Brainstorming `done` and open the `[planning]` milestone card (with `DESIGN.MD` and `PLAN.MD`).\n"
                         "</SUPERPOWERS_BRAINSTORM_SESSION>"
                     )
             except Exception as exc:
                 logger.warning("superpowers: failed to auto-create brainstorming card: %s", exc)
+        elif is_first_turn and not topic:
+            try:
+                cwd_str = str(Path.cwd().resolve())
+                pending = state.get_pending_handoff(cwd_str)
+                if pending and pending.get("handoff_path") and Path(pending["handoff_path"]).is_file():
+                    consumed = state.consume_pending_handoff(
+                        cwd_str, session_id=sid, handoff_path=str(pending["handoff_path"])
+                    )
+                    if consumed is not None:
+                        addon = "\n\n" + handoff.format_auto_load_pointer(consumed)
+            except Exception as exc:
+                logger.warning("superpowers: failed to check pending handoff: %s", exc)
 
         if is_first_turn:
-            return {"context": cached["chat"] + brainstorm_addon}
-        if brainstorm_addon:
-            return {"context": brainstorm_addon.strip()}
+            return {"context": cached["chat"] + addon}
+        if addon:
+            return {"context": addon.strip()}
         return None
 
     return pre_llm_call

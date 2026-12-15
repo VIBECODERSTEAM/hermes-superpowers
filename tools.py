@@ -17,6 +17,19 @@ except ImportError:
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
+ATTACHMENTS_REL_DIR = Path(".superpowers") / "attachments"
+HANDOFFS_REL_DIR = Path(".superpowers") / "handoffs"
+
+
+def attachments_dir(project_dir: Path | str) -> Path:
+    """Hardcoded project directory for Kanban card attachment files (IDEA.MD, DESIGN.MD, PLAN.MD)."""
+    return (Path(project_dir).expanduser().resolve() / ATTACHMENTS_REL_DIR).resolve()
+
+
+def handoffs_dir(project_dir: Path | str) -> Path:
+    """Hardcoded project directory for timestamped session handoff snapshots."""
+    return (Path(project_dir).expanduser().resolve() / HANDOFFS_REL_DIR).resolve()
+
 BRAINSTORM_CARD_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -38,10 +51,10 @@ BRAINSTORM_CARD_SCHEMA: dict[str, Any] = {
             "description": "When completing a brainstorming card without plan_path, automatically create the protected [planning] milestone card (default: true).",
         },
         "project_dir": {"type": "string", "description": "Project root directory (defaults to current working directory)."},
-        "idea_path": {"type": "string", "description": "Explicit path for IDEA.MD (defaults to <project_dir>/brainstorming/IDEA.MD)."},
+        "idea_path": {"type": "string", "description": "Explicit path for IDEA.MD (defaults to <project_dir>/.superpowers/attachments/IDEA.MD)."},
         "summary": {"type": "string", "description": "Current understanding or final summary of stage decisions."},
-        "spec_path": {"type": "string", "description": "Path to the approved design specification markdown file."},
-        "plan_path": {"type": "string", "description": "Path to the approved implementation plan markdown file."},
+        "spec_path": {"type": "string", "description": "Path to the Design Spec markdown file (defaults to <project_dir>/.superpowers/attachments/DESIGN.MD for planning)."},
+        "plan_path": {"type": "string", "description": "Path to the Implementation Plan markdown file (defaults to <project_dir>/.superpowers/attachments/PLAN.MD for planning)."},
         "board": {"type": "string", "description": "Optional Kanban board slug (auto-resolves or creates project board if omitted)."},
     },
     "required": ["action"],
@@ -124,6 +137,37 @@ def ensure_idea_file(idea_path: Path, topic: str, summary: str = "") -> Path:
     return resolved
 
 
+def ensure_design_file(design_path: Path, topic: str, summary: str = "") -> Path:
+    """Create DESIGN.MD with design specification & Q&A sections if missing (never overwrites)."""
+    resolved = design_path.expanduser().resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    if not resolved.exists():
+        summary_block = summary.strip() or "_Architecture, interfaces, and design decisions agreed during design & planning._"
+        resolved.write_text(
+            f"# {topic} — Design Specification\n\n"
+            f"## 1. Architecture & Decisions\n\n{summary_block}\n\n"
+            f"## 2. Design Q&A & Tradeoffs\n\n",
+            encoding="utf-8",
+        )
+    return resolved
+
+
+def ensure_plan_file(plan_path: Path, topic: str, summary: str = "") -> Path:
+    """Create PLAN.MD with implementation plan & planning Q&A sections if missing (never overwrites)."""
+    resolved = plan_path.expanduser().resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    if not resolved.exists():
+        summary_block = summary.strip() or "_Sequential implementation tasks, verification commands, and planning Q&A._"
+        resolved.write_text(
+            f"# {topic} — Implementation Plan\n\n"
+            f"## 1. Plan Summary\n\n{summary_block}\n\n"
+            f"## 2. Tasks & Verification\n\n"
+            f"## 3. Planning Q&A\n\n",
+            encoding="utf-8",
+        )
+    return resolved
+
+
 def _extract_existing_link(body: str, label: str) -> str:
     m = re.search(rf"(?m)^- \*\*{re.escape(label)}:\*\* (.+)$", body or "")
     return m.group(1).strip() if m else ""
@@ -198,6 +242,7 @@ def start_brainstorm_card(
     project_dir: str | None = None,
     idea_path: str | None = None,
     spec_path: str | None = None,
+    plan_path: str | None = None,
     summary: str = "",
     parent_task_id: str | None = None,
     board: str | None = None,
@@ -205,16 +250,36 @@ def start_brainstorm_card(
     """Ensure the project Kanban board exists and create (or reuse) a protected chat milestone card."""
     stage_norm = "planning" if str(stage or "").strip().lower() == "planning" else "brainstorming"
     clean_topic = (topic or "").strip() or "New Superpowers Session"
-    sp_cfg = config.load_superpowers_config()
     routes = config.read_calling_mom_routes()
     proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
+    att_dir = attachments_dir(proj)
     resolved_board, board_created = _hermes.ensure_project_board(proj, explicit_board=board)
     target_idea = (
         Path(idea_path).expanduser().resolve()
         if idea_path
-        else (proj / sp_cfg["brainstorming_dir"] / "IDEA.MD").resolve()
+        else (att_dir / "IDEA.MD").resolve()
     )
     ensure_idea_file(target_idea, clean_topic, summary)
+
+    target_design: Path | None = None
+    target_plan: Path | None = None
+    if stage_norm == "planning":
+        target_design = (
+            Path(spec_path).expanduser().resolve()
+            if spec_path
+            else (att_dir / "DESIGN.MD").resolve()
+        )
+        target_plan = (
+            Path(plan_path).expanduser().resolve()
+            if plan_path
+            else (att_dir / "PLAN.MD").resolve()
+        )
+        ensure_design_file(target_design, clean_topic, summary)
+        ensure_plan_file(target_plan, clean_topic, summary)
+    elif spec_path:
+        target_design = Path(spec_path).expanduser().resolve()
+    if stage_norm != "planning" and plan_path:
+        target_plan = Path(plan_path).expanduser().resolve()
 
     human_marker = routes["human_marker"] or "[human]"
     local_marker = routes["local_only_marker"] or "[local-only]"
@@ -224,18 +289,19 @@ def start_brainstorm_card(
         idea_link=_file_link(str(target_idea)),
         project_dir=str(proj),
         summary=summary,
-        spec_link=_file_link(spec_path) if spec_path else "",
+        spec_link=_file_link(str(target_design)) if target_design else "",
+        plan_link=_file_link(str(target_plan)) if target_plan else "",
         completed=False,
     )
     block_reason = (
-        "Interactive planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
+        "Interactive design & planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
         if stage_norm == "planning"
         else "Interactive brainstorming in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
     )
     with _hermes.connect_board(resolved_board) as conn:
         existing = _find_active_stage_card(conn, stage_norm)
         if existing is not None:
-            return {
+            out: dict[str, Any] = {
                 "ok": True,
                 "task_id": existing.id,
                 "board": resolved_board,
@@ -245,6 +311,11 @@ def start_brainstorm_card(
                 "idea_path": str(target_idea),
                 "title": existing.title,
             }
+            if target_design:
+                out["design_path"] = str(target_design)
+            if target_plan:
+                out["plan_path"] = str(target_plan)
+            return out
         parents = [parent_task_id] if parent_task_id else []
         task_id = _hermes.create_card(
             conn,
@@ -258,7 +329,7 @@ def start_brainstorm_card(
             block_reason=block_reason,
             board=resolved_board,
         )
-    return {
+    out = {
         "ok": True,
         "task_id": task_id,
         "board": resolved_board,
@@ -268,6 +339,11 @@ def start_brainstorm_card(
         "idea_path": str(target_idea),
         "title": title,
     }
+    if target_design:
+        out["design_path"] = str(target_design)
+    if target_plan:
+        out["plan_path"] = str(target_plan)
+    return out
 
 
 def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
@@ -282,6 +358,7 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                 project_dir=args.get("project_dir"),
                 idea_path=args.get("idea_path"),
                 spec_path=args.get("spec_path"),
+                plan_path=args.get("plan_path"),
                 summary=str(args.get("summary") or ""),
                 parent_task_id=args.get("parent_task_id"),
                 board=board,
@@ -374,6 +451,22 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                     routes = config.read_calling_mom_routes()
                     human_marker = routes["human_marker"] or "[human]"
                     local_marker = routes["local_only_marker"] or "[local-only]"
+                    att_dir = attachments_dir(project_dir)
+                    next_design_path = (
+                        Path(args["spec_path"]).expanduser().resolve()
+                        if args.get("spec_path")
+                        else (att_dir / "DESIGN.MD").resolve()
+                    )
+                    next_plan_path = (
+                        Path(args["plan_path"]).expanduser().resolve()
+                        if args.get("plan_path")
+                        else (att_dir / "PLAN.MD").resolve()
+                    )
+                    ensure_design_file(next_design_path, topic)
+                    ensure_plan_file(next_plan_path, topic)
+                    next_spec_link = spec_link or _file_link(str(next_design_path))
+                    next_plan_link = plan_link or _file_link(str(next_plan_path))
+
                     existing_plan = _find_active_stage_card(conn, "planning")
                     if existing_plan is not None:
                         plan_card_id = existing_plan.id
@@ -384,8 +477,9 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                             stage="planning",
                             idea_link=idea_link,
                             project_dir=project_dir,
-                            summary="Brainstorming approved. Interactive planning interview in progress in Hermes chat.",
-                            spec_link=spec_link,
+                            summary="Brainstorming approved. Interactive design & planning session in progress in Hermes chat.",
+                            spec_link=next_spec_link,
+                            plan_link=next_plan_link,
                             completed=False,
                         )
                         plan_card_id = _hermes.create_card(
@@ -397,7 +491,7 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                             created_by="user",
                             initial_status="blocked",
                             block_kind="needs_input",
-                            block_reason="Interactive planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
+                            block_reason="Interactive design & planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
                             board=resolved_board,
                         )
                     result["planning_task_id"] = plan_card_id
@@ -405,6 +499,8 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                         "task_id": plan_card_id,
                         "stage": "planning",
                         "title": plan_title,
+                        "design_path": str(next_design_path),
+                        "plan_path": str(next_plan_path),
                     }
                 return json.dumps(result)
 

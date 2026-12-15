@@ -17,7 +17,7 @@ def test_start_creates_protected_non_dispatchable_card_and_idea_file(fake_hermes
     res = json.loads(raw)
     assert res["ok"] is True
     task_id = res["task_id"]
-    idea_path = project_dir / "brainstorming" / "IDEA.MD"
+    idea_path = project_dir / ".superpowers" / "attachments" / "IDEA.MD"
     assert idea_path.is_file()
     assert "Auth Redesign" in idea_path.read_text(encoding="utf-8")
 
@@ -102,7 +102,7 @@ def test_complete_moves_card_to_done_with_full_links(fake_hermes_env, tmp_path):
     conn = fake_hermes_env.db.connection("default")
     task = fake_hermes_env.db.get_task(conn, task_id)
     assert task.status == "done"
-    assert (project_dir / "brainstorming" / "IDEA.MD").as_uri() in task.body
+    assert (project_dir / ".superpowers" / "attachments" / "IDEA.MD").as_uri() in task.body
     assert spec_file.as_uri() in task.body
     assert plan_file.as_uri() in task.body
     comments = fake_hermes_env.db.list_comments(conn, task_id)
@@ -182,14 +182,14 @@ def test_complete_brainstorm_creates_protected_planning_milestone_card_and_publi
     spec_file = project_dir / "spec.md"
     spec_file.write_text("# Design Spec\n", encoding="utf-8")
 
-    # 2. Complete brainstorming (design approved, plan not written yet) -> marks brainstorming done & opens [planning] card
+    # 2. Complete brainstorming (no explicit spec/plan passed) -> marks brainstorming done & opens [planning] card
+    #    with BOTH DESIGN.MD and PLAN.MD created in .superpowers/attachments/ and linked on the planning card.
     done_bs = json.loads(
         tools.handle_brainstorm_card(
             {
                 "action": "complete",
                 "task_id": bs_id,
-                "spec_path": str(spec_file),
-                "summary": "Design spec approved; moving to interactive planning.",
+                "summary": "Brainstorming approved; moving to interactive design & planning.",
             }
         )
     )
@@ -197,6 +197,13 @@ def test_complete_brainstorm_creates_protected_planning_milestone_card_and_publi
     assert done_bs["status"] == "done"
     plan_card_id = done_bs.get("planning_task_id")
     assert plan_card_id and plan_card_id != bs_id
+
+    default_design = project_dir / ".superpowers" / "attachments" / "DESIGN.MD"
+    default_plan = project_dir / ".superpowers" / "attachments" / "PLAN.MD"
+    assert default_design.is_file()
+    assert default_plan.is_file()
+    assert done_bs["next_stage_card"]["design_path"] == str(default_design.resolve())
+    assert done_bs["next_stage_card"]["plan_path"] == str(default_plan.resolve())
 
     conn = fake_hermes_env.db.connection("default")
     bs_task = fake_hermes_env.db.get_task(conn, bs_id)
@@ -208,18 +215,17 @@ def test_complete_brainstorm_creates_protected_planning_milestone_card_and_publi
     assert plan_task.assignee is None
     assert plan_task.status == "blocked"
     assert plan_task.block_kind == "needs_input"
-    assert spec_file.as_uri() in (plan_task.body or "")
+    assert default_design.as_uri() in (plan_task.body or "")
+    assert default_plan.as_uri() in (plan_task.body or "")
     assert fake_hermes_env.db.parent_ids(conn, plan_card_id) == [bs_id]
 
-    # 3. Publish plan -> automatically completes the active [planning] milestone card with plan link
-    plan_file = project_dir / "plan.md"
-    plan_file.write_text("# Implementation Plan\n", encoding="utf-8")
+    # 3. Publish plan -> automatically completes the active [planning] milestone card with both design + plan links
     pub = json.loads(
         tools.handle_publish_plan(
             {
                 "plan_title": "Payments v1",
-                "plan_path": str(plan_file),
-                "spec_path": str(spec_file),
+                "plan_path": str(default_plan),
+                "spec_path": str(default_design),
                 "worktree_path": str(wt),
                 "assignee": "coder",
                 "planning_task_id": plan_card_id,
@@ -232,4 +238,5 @@ def test_complete_brainstorm_creates_protected_planning_milestone_card_and_publi
     assert pub["ok"] is True
     plan_task_after = fake_hermes_env.db.get_task(conn, plan_card_id)
     assert plan_task_after.status == "done"
-    assert plan_file.as_uri() in (plan_task_after.body or "")
+    assert default_design.as_uri() in (plan_task_after.body or "")
+    assert default_plan.as_uri() in (plan_task_after.body or "")

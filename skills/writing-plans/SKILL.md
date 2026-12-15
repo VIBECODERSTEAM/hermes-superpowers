@@ -9,9 +9,11 @@ Write bite-sized, unambiguous implementation plans interactively in the current 
 
 **Announce at start:** "I'm using `superpowers:writing-plans` to create the implementation plan."
 
-**Milestone card:** Reuse the `[planning]` card opened when `[brainstorming]` completed (or create one via `superpowers_brainstorm_card(action="start", stage="planning", topic=..., spec_path=...)`). Keep it updated with links to the Design Spec and saved Implementation Plan.
+**Milestone card & attachments:** Reuse the single `[planning] [human] [local-only]` card opened when `[brainstorming]` completed (or create one via `superpowers_brainstorm_card(action="start", stage="planning", topic=...)`). Design and Planning share this one milestone card with **two separate linked attachment files** under `<project>/.superpowers/attachments/`:
+- **Design Spec & Q/A:** `<project>/.superpowers/attachments/DESIGN.MD`
+- **Implementation Plan & Q/A:** `<project>/.superpowers/attachments/PLAN.MD`
 
-**Save plans to:** `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md` (user preferences override).
+Keep both files updated as you refine design and plan details together in chat (user path preferences override).
 
 ## Plan Header Template
 

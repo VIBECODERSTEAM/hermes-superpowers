@@ -28,6 +28,7 @@ def test_plugin_yaml_declares_hermes_v2_manifest():
         "superpowers_brainstorm_card",
         "superpowers_publish_plan",
         "superpowers_plan_status",
+        "superpowers_session_handoff",
     ):
         assert f"- {tool}" in text
     for hook in (
@@ -35,6 +36,7 @@ def test_plugin_yaml_declares_hermes_v2_manifest():
         "kanban_task_claimed",
         "on_kanban_dispatch_tick",
         "pre_tool_call",
+        "post_tool_call",
         "transform_tool_result",
     ):
         assert f"- {hook}" in text
@@ -72,6 +74,7 @@ def test_every_skill_has_valid_frontmatter_and_no_foreign_or_obsolete_refs():
         "dispatching-parallel-agents",
         "writing-skills",
         "diagnosing-superpowers",
+        "refresh-session",
     }
     assert expected <= names, f"missing skills: {expected - names}"
     assert "subagent-driven-development" not in names

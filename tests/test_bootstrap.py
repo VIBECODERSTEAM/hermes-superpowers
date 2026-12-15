@@ -152,12 +152,14 @@ def test_register_wires_skills_tools_hooks_and_does_not_shadow_using_superpowers
         "superpowers_brainstorm_card",
         "superpowers_publish_plan",
         "superpowers_plan_status",
+        "superpowers_session_handoff",
     }
     assert set(mock_ctx._hooks.keys()) == {
         "pre_llm_call",
         "kanban_task_claimed",
         "on_kanban_dispatch_tick",
         "pre_tool_call",
+        "post_tool_call",
         "transform_tool_result",
     }
     assert "superpowers" in mock_ctx._commands
@@ -194,22 +196,22 @@ def test_cli_setup_interactive_wizard_picks_mom_alt_mom_and_all_optional_setting
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    # Interactive prompt answers in order:
+    # Interactive prompt answers in order (no brainstorming_dir prompt — hardcoded to .superpowers/attachments):
     # 1. Mom provider: 2 (anthropic)
     # 2. Mom model: 1 (claude-sonnet-5)
     # 3. Alt Mom provider: 1 (openrouter)
     # 4. Alt Mom model: 2 (qwen/qwen3-coder)
-    # 5. brainstorming_dir: "ideas"
-    # 6. mom_advice_on_first_review_failure: "y"
-    # 7. mom_advice_timeout_s: "22"
-    # 8. mom_advice_max_output_tokens: "600"
-    # 9. worker_review_failures_before_mom: "3"
-    # 10. mom_failures_after_advice_before_human: "4"
-    answers = iter(["2", "1", "1", "2", "ideas", "y", "22", "600", "3", "4"])
+    # 5. mom_advice_on_first_review_failure: "y"
+    # 6. mom_advice_timeout_s: "22"
+    # 7. mom_advice_max_output_tokens: "600"
+    # 8. worker_review_failures_before_mom: "3"
+    # 9. mom_failures_after_advice_before_human: "4"
+    answers = iter(["2", "1", "1", "2", "y", "22", "600", "3", "4"])
     spoken: list[str] = []
 
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
+    assert not any("--brainstorming-dir" in a.option_strings for a in parser._actions)
     args = parser.parse_args(["setup"])
     rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
     assert rc == 0
@@ -220,7 +222,7 @@ def test_cli_setup_interactive_wizard_picks_mom_alt_mom_and_all_optional_setting
     sp = fake_hermes_env.config["superpowers"]
     assert sp["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
     assert sp["mom_fallback"] == {"provider": "openrouter", "model": "qwen/qwen3-coder"}
-    assert sp["brainstorming_dir"] == "ideas"
+    assert "brainstorming_dir" not in sp
     assert sp["mom_advice_on_first_review_failure"] is True
     assert sp["mom_advice_timeout_s"] == 22.0
     assert sp["mom_advice_max_output_tokens"] == 600
@@ -241,7 +243,6 @@ def test_cli_setup_flags_configure_mom_alt_mom_and_settings_non_interactively(fa
         "setup",
         "--mom", "anthropic/claude-sonnet-5",
         "--alt-mom", "openrouter/qwen/qwen3-coder",
-        "--brainstorming-dir", "specs/ideas",
         "--timeout", "30",
         "--max-tokens", "750",
         "--worker-fails-before-mom", "2",
@@ -253,7 +254,7 @@ def test_cli_setup_flags_configure_mom_alt_mom_and_settings_non_interactively(fa
     sp = fake_hermes_env.config["superpowers"]
     assert sp["mom"] == {"provider": "anthropic", "model": "claude-sonnet-5"}
     assert sp["mom_fallback"] == {"provider": "openrouter", "model": "qwen/qwen3-coder"}
-    assert sp["brainstorming_dir"] == "specs/ideas"
+    assert "brainstorming_dir" not in sp
     assert sp["mom_advice_timeout_s"] == 30.0
     assert sp["mom_advice_max_output_tokens"] == 750
     assert sp["worker_review_failures_before_mom"] == 2
@@ -295,8 +296,8 @@ def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fak
     # 2. Mom model: "1" (claude-sonnet-5)
     # 3. Alt Mom provider: "1" (openrouter)
     # 4. Alt Mom model: "2" (qwen/qwen3-coder)
-    # 5-10. Optional settings (press Enter to keep defaults)
-    answers = iter(["2", "2", "1", "1", "2", "", "", "", "", "", ""])
+    # 5-9. Optional settings (press Enter to keep defaults)
+    answers = iter(["2", "2", "1", "1", "2", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     # Multi-profile --profiles flag must no longer exist
@@ -348,7 +349,7 @@ def test_cli_setup_with_explicit_p_skips_profile_selector(fake_hermes_env, monke
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # Starts directly at Mom provider (no profile selector prompt!)
-    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
+    answers = iter(["1", "1", "2", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -413,7 +414,7 @@ def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # No extra prompt for creating reviewer — just recommendations!
-    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
+    answers = iter(["1", "1", "2", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -466,7 +467,7 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
+    answers = iter(["1", "1", "2", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -508,7 +509,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "2", "", "", "", "", "", ""])
+    answers = iter(["1", "1", "2", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -522,7 +523,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     # Case B: calling-mom NOT installed on coder
     installed_by_profile["coder"] = {"superpowers"}
     spoken_b: list[str] = []
-    answers_b = iter(["1", "1", "2", "", "", "", "", "", ""])
+    answers_b = iter(["1", "1", "2", "", "", "", "", ""])
     rc_b = cli.run_setup(args, ask=lambda _p="": next(answers_b), say=spoken_b.append, interactive=True)
     assert rc_b == 0
     out_b = "\n".join(spoken_b)
@@ -538,7 +539,7 @@ def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_to
 
     # Mirror real Hermes runtime: top-level `tools`, `config`, `cli` exist in sys.modules
     # and the plugin is loaded as package `hermes_plugins.superpowers`.
-    for name in ("tools", "config", "cli", "state", "bootstrap", "escalation"):
+    for name in ("tools", "config", "cli", "state", "bootstrap", "escalation", "handoff"):
         fake_core = types.ModuleType(name)
         fake_core.__path__ = []
         monkeypatch.setitem(sys.modules, name, fake_core)
@@ -568,5 +569,6 @@ def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_to
         "superpowers_brainstorm_card",
         "superpowers_publish_plan",
         "superpowers_plan_status",
+        "superpowers_session_handoff",
     }
     assert "using-superpowers" in mock_ctx._skills

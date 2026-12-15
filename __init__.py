@@ -19,9 +19,17 @@ def _load_local(name: str):
     """Import sibling module from this plugin package (never colliding with Hermes top-level packages)."""
     if __package__ and __package__ in sys.modules:
         return importlib.import_module(f".{name}", __package__)
+    target = (_HERE / f"{name}.py").resolve()
+    existing = sys.modules.get(name)
+    if existing is not None and getattr(existing, "__file__", None):
+        try:
+            if Path(existing.__file__).resolve() == target:
+                return existing
+        except OSError:
+            pass
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
-    spec = importlib.util.spec_from_file_location(name, _HERE / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, target)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load local plugin module {name!r} from {_HERE}")
     mod = importlib.util.module_from_spec(spec)
@@ -50,6 +58,7 @@ def register(ctx: Any) -> None:
     cli = _load_local("cli")
     config = _load_local("config")
     escalation = _load_local("escalation")
+    handoff = _load_local("handoff")
     tools = _load_local("tools")
 
     skills_dir = _skills_dir()
@@ -85,12 +94,21 @@ def register(ctx: Any) -> None:
         handler=tools.handle_plan_status,
         description="Inspect card statuses, model overrides, review rejection counts, and branch-decision readiness for a published Superpowers plan.",
     )
+    ctx.register_tool(
+        name="superpowers_session_handoff",
+        toolset="superpowers",
+        schema=handoff.SESSION_HANDOFF_SCHEMA,
+        handler=handoff.handle_session_handoff,
+        check_fn=_is_chat_session,
+        description="Create a timestamped .superpowers/handoffs/HANDOFF-*.md snapshot (locking the current session), list available handoffs, or explicitly load a handoff.",
+    )
 
-    # 3. Register lifecycle hooks (role-aware bootstrap + non-intrusive Calling Mom review escalation)
+    # 3. Register lifecycle hooks (role-aware bootstrap, session handoff locking, + non-intrusive Calling Mom review escalation)
     ctx.register_hook("pre_llm_call", bootstrap.make_pre_llm_hook(skills_dir))
     ctx.register_hook("kanban_task_claimed", lambda **kw: escalation.on_task_claimed(ctx, **kw))
     ctx.register_hook("on_kanban_dispatch_tick", lambda **kw: escalation.on_dispatch_tick(ctx, **kw))
     ctx.register_hook("pre_tool_call", lambda **kw: escalation.on_pre_tool(ctx, **kw))
+    ctx.register_hook("post_tool_call", lambda **kw: handoff.on_post_tool_call(**kw))
     ctx.register_hook("transform_tool_result", lambda **kw: escalation.on_tool_result(ctx, **kw))
 
     # 4. Register non-shadowing /superpowers status command (deliberately do NOT shadow /using-superpowers!)

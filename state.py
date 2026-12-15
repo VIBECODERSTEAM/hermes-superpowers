@@ -85,11 +85,17 @@ def _file_lock(target: Path):
 def _read_unlocked(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("advisories"), dict):
+        if isinstance(data, dict):
+            if not isinstance(data.get("advisories"), dict):
+                data["advisories"] = {}
+            if not isinstance(data.get("closed_sessions"), dict):
+                data["closed_sessions"] = {}
+            if not isinstance(data.get("pending_handoffs"), dict):
+                data["pending_handoffs"] = {}
             return data
     except (OSError, ValueError):
         pass
-    return {"advisories": {}}
+    return {"advisories": {}, "closed_sessions": {}, "pending_handoffs": {}}
 
 
 def _write_unlocked(path: Path, data: dict[str, Any]) -> None:
@@ -100,6 +106,13 @@ def _write_unlocked(path: Path, data: dict[str, Any]) -> None:
             key=lambda kv: float((kv[1] or {}).get("updated_at") or (kv[1] or {}).get("started_at") or 0),
         )
         data["advisories"] = dict(ordered[-_MAX_ENTRIES:])
+    closed_sessions = data.get("closed_sessions")
+    if isinstance(closed_sessions, dict) and len(closed_sessions) > _MAX_ENTRIES:
+        ordered_closed = sorted(
+            closed_sessions.items(),
+            key=lambda kv: float((kv[1] or {}).get("closed_at") or 0),
+        )
+        data["closed_sessions"] = dict(ordered_closed[-_MAX_ENTRIES:])
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".sp-state-", suffix=".tmp", dir=str(path.parent))
     try:
@@ -210,3 +223,101 @@ def finish_advisory(
         advisories[key] = record
         _write_unlocked(target, data)
         return dict(record)
+
+
+def _project_key(project_dir: str | Path) -> str:
+    return os.path.normcase(str(Path(project_dir).expanduser().resolve()))
+
+
+def mark_session_closed(
+    session_id: str,
+    *,
+    handoff_path: str,
+    project_dir: str,
+    stage: str = "",
+    status: str = "",
+    now: float | None = None,
+    path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Persistently mark ``session_id`` closed after a session refresh handoff."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    target = path or state_path()
+    ts = float(time.time() if now is None else now)
+    record = {
+        "session_id": sid,
+        "handoff_path": str(handoff_path),
+        "project_dir": str(Path(project_dir).expanduser().resolve()),
+        "stage": str(stage or ""),
+        "status": str(status or ""),
+        "closed_at": ts,
+    }
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        data["closed_sessions"][sid] = record
+        _write_unlocked(target, data)
+    return dict(record)
+
+
+def get_closed_session(session_id: str | None, *, path: Path | None = None) -> dict[str, Any] | None:
+    """Return closed-session record if ``session_id`` was closed by ``/refresh-session``, else None."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    target = path or state_path()
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        rec = data["closed_sessions"].get(sid)
+        return dict(rec) if isinstance(rec, dict) else None
+
+
+def set_pending_handoff(
+    project_dir: str | Path,
+    record: dict[str, Any],
+    *,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Store the latest pending handoff for ``project_dir`` (auto-loaded by the next fresh session)."""
+    key = _project_key(project_dir)
+    target = path or state_path()
+    stored = dict(record)
+    stored["project_dir"] = str(Path(project_dir).expanduser().resolve())
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        data["pending_handoffs"][key] = stored
+        _write_unlocked(target, data)
+    return dict(stored)
+
+
+def get_pending_handoff(project_dir: str | Path, *, path: Path | None = None) -> dict[str, Any] | None:
+    """Return the pending handoff record for ``project_dir``, or None."""
+    key = _project_key(project_dir)
+    target = path or state_path()
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        rec = data["pending_handoffs"].get(key)
+        return dict(rec) if isinstance(rec, dict) else None
+
+
+def consume_pending_handoff(
+    project_dir: str | Path,
+    *,
+    session_id: str = "",
+    handoff_path: str = "",
+    path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Atomically clear and return the pending handoff for ``project_dir`` (optionally matching ``handoff_path``)."""
+    key = _project_key(project_dir)
+    target = path or state_path()
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        rec = data["pending_handoffs"].get(key)
+        if not isinstance(rec, dict):
+            return None
+        if handoff_path and str(rec.get("handoff_path") or "") != str(handoff_path):
+            return None
+        popped = dict(data["pending_handoffs"].pop(key))
+        popped["consumed_by_session_id"] = str(session_id or "")
+        _write_unlocked(target, data)
+        return popped
