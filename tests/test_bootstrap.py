@@ -676,7 +676,7 @@ def test_cli_setup_offers_to_install_superpowers_on_target_profiles_missing_it(f
     assert install_calls == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "coder")]
 
 
-def test_cli_setup_offers_mnemosyne_on_new_reviewer_when_used_on_worker(fake_hermes_env, monkeypatch):
+def test_cli_setup_warns_and_skips_mnemosyne_auto_install_on_reviewer(fake_hermes_env, monkeypatch):
     import _hermes
     import cli
 
@@ -690,6 +690,7 @@ def test_cli_setup_offers_mnemosyne_on_new_reviewer_when_used_on_worker(fake_her
         "coder": {"superpowers", "calling-mom", "mnemosyne"},
     }
     install_calls: list[tuple[str, str | None]] = []
+    spoken: list[str] = []
 
     monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
     monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
@@ -711,8 +712,6 @@ def test_cli_setup_offers_mnemosyne_on_new_reviewer_when_used_on_worker(fake_her
         install_calls.append((source, profile))
         if "superpowers" in source:
             installed_by_profile.setdefault(profile or "default", set()).add("superpowers")
-        if "mnemosyne" in source:
-            installed_by_profile.setdefault(profile or "default", set()).add("mnemosyne")
         return True
 
     monkeypatch.setattr(_hermes, "create_profile", _fake_create)
@@ -726,15 +725,62 @@ def test_cli_setup_offers_mnemosyne_on_new_reviewer_when_used_on_worker(fake_her
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    # Mom: 1/1, Alt Mom: 2, Optional x6, Create reviewer? y, Reviewer model: 1/1, Install mnemosyne on reviewer? y
-    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y", "1", "1", "y"])
+    # Mom: 1/1, Alt Mom: 2, Optional x6, Create reviewer? y, Reviewer model: 1/1 (NO mnemosyne install prompt)
+    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y", "1", "1"])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
-    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=lambda _m="": None, interactive=True)
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
     assert rc == 0
-    assert ("https://github.com/VIBECODERSTEAM/hermes-superpowers", "reviewer") in install_calls
-    assert ("https://github.com/mnemosyne-oss/mnemosyne", "reviewer") in install_calls
+    assert install_calls == [("https://github.com/VIBECODERSTEAM/hermes-superpowers", "reviewer")]
+    output = "\n".join(spoken)
+    assert "[WARN]" in output and "mnemosyne" in output and "skipping" in output.lower()
+
+
+def test_cli_setup_warns_and_skips_gracefully_when_plugin_install_fails(fake_hermes_env, monkeypatch):
+    import _hermes
+    import cli
+
+    profile_configs = {
+        "coder": {},
+        "reviewer": {"model": {"provider": "openai-codex", "default": "gpt-6.2-sol"}},
+    }
+    installed_by_profile: dict[str, set[str]] = {
+        "coder": set(),
+        "reviewer": set(),
+    }
+    spoken: list[str] = []
+
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "coder")
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["coder", "reviewer"])
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs.get(p or "coder", {})))
+    monkeypatch.setattr(
+        _hermes,
+        "save_profile_config",
+        lambda cfg, profile=None: profile_configs.__setitem__(profile or "coder", dict(cfg)),
+    )
+    monkeypatch.setattr(
+        _hermes,
+        "plugin_installed",
+        lambda slug, profile=None: slug in installed_by_profile.get(profile or "coder", set()),
+    )
+    # Simulate failed/blocked auto-install for every plugin
+    monkeypatch.setattr(_hermes, "install_plugin", lambda source, profile=None: False)
+    providers = [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}]
+    monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+
+    # Mom: 1/1, Alt Mom: 2, Optional x6, Install superpowers on coder? y, Install superpowers on reviewer? y, Install calling-mom? y
+    answers = iter(["1", "1", "2", "", "", "", "", "", "", "y", "y", "y"])
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
+    assert rc == 0
+    output = "\n".join(spoken)
+    assert output.count("[WARN]") >= 3
+    assert "skipping" in output.lower()
 
 
 def test_cli_setup_repairs_existing_reviewer_profile_missing_superpowers(fake_hermes_env, monkeypatch):
