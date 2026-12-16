@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:
-    from . import _hermes, config, handoff, state, tools
+    from . import _hermes, config, escalation, handoff, state, tools
 except ImportError:
     import _hermes
     import config
+    import escalation
     import handoff
     import state
     import tools
@@ -193,7 +194,7 @@ def build_role_bootstraps(skills_dir: str) -> dict[str, str]:
     return bootstraps
 
 
-def make_pre_llm_hook(skills_dir: str):
+def make_pre_llm_hook(skills_dir: str, *, ctx: Any = None):
     """Create the ``pre_llm_call`` hook with module-cached static role prefixes."""
     cached = build_role_bootstraps(skills_dir)
     started_sessions: set[str] = set()
@@ -210,10 +211,10 @@ def make_pre_llm_hook(skills_dir: str):
         raw_cfg = _hermes.load_config()
         routes = config.read_calling_mom_routes(raw_cfg)
         task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+        board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
         task_status = None
         if task_id and _hermes.has_kanban_db():
             try:
-                board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
                 with _hermes.connect_board(board) as conn:
                     t = _hermes.get_task(conn, task_id)
                     task_status = getattr(t, "status", None) if t is not None else None
@@ -231,6 +232,11 @@ def make_pre_llm_hook(skills_dir: str):
         )
         if role == "subagent":
             return None
+
+        if role == "implementer" and is_first_turn and task_id:
+            veto = escalation.check_worker_pre_llm(ctx, task_id=task_id, board=board)
+            if veto is not None:
+                return veto
 
         if role in {"implementer", "reviewer"}:
             return {"context": cached[role]} if is_first_turn else None

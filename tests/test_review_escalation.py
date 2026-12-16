@@ -655,3 +655,113 @@ def test_context_length_exceeded_blocks_for_human_asking_for_bigger_context_wind
     assert res2["action"] == "blocked_context_length_error"
     assert len(mock_ctx.llm.calls) == 1
     assert fake_hermes_env.db.get_task(conn, tid2).status == "blocked"
+
+
+def test_first_review_advice_preserves_full_long_reviewer_findings_and_task_tail(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    long_contract = "## Global Constraints\n" + ("constraint boilerplate line\n" * 120)
+    task_section = (
+        "\n### 01 · isolation — Isolated run manifest\n"
+        "Files: scripts/verify64.py, backend/tests/test_v64_isolation.py\n"
+        "verify: python3 scripts/verify64.py isolation\n"
+    )
+    conn, tid = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Task 1/38] 01 Isolated run manifest [review]",
+        body=long_contract + task_section,
+    )
+    long_review = (
+        "Changes requested on aa031ae.\n\n"
+        "1. Critical — scripts/verify64.py:270-304. Redis PING is not proof of ownership. "
+        + ("Detail about socket race. " * 25)
+        + "\n2. Important — backend/alembic/env.py:60-80. Verify on the same DDL connection. "
+        + ("Detail about NullPool connection. " * 25)
+        + "\n3. Critical — scripts/verify64.py:422-436. Playwright posts to ambient localhost:8002. "
+        + ("Detail about decoy listener. " * 25)
+        + "\n4. Important — scripts/verify64.py:616-745. Reject PENDING matrix rows and empty suites (FINDING_FOUR_MARKER)."
+    )
+    assert len(long_review) > 2200
+    fake_hermes_env.db.add_comment(conn, tid, "reviewer", long_review)
+    fake_hermes_env.db.request_changes(conn, tid, reason="4 blocking findings in reviewer comment")
+
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default", in_hook=True)
+    assert res["action"] == "mom_advice_posted"
+    assert len(mock_ctx.llm.calls) == 1
+    sys_prompt = mock_ctx.llm.calls[0]["messages"][0]["content"]
+    user_prompt = mock_ctx.llm.calls[0]["messages"][1]["content"]
+    assert "every" in sys_prompt.lower()
+    assert "FINDING_FOUR_MARKER" in user_prompt
+    assert "### 01 · isolation" in user_prompt
+
+
+def test_worker_pre_llm_escalates_to_mom_and_reclaims_on_second_review_failure(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import bootstrap
+
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:mp] [Task 1/2] Build [review]")
+    # Simulate two review rejections where gateway dispatcher did not run superpowers hooks
+    fake_hermes_env.db.request_changes(conn, tid, reason="First rejection")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Second rejection")
+    # Dispatcher claimed the card as running under the regular worker model (no override yet)
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid,))
+    conn.commit()
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    from pathlib import Path
+    skills_dir = str(Path(__file__).resolve().parent.parent / "skills")
+    hook = bootstrap.make_pre_llm_hook(skills_dir, ctx=mock_ctx)
+    verdict = hook(session_id="run-7", is_first_turn=True)
+    assert isinstance(verdict, dict)
+    assert verdict.get("action") == "block"
+    assert "Mom" in verdict.get("message", "")
+
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "deepseek/deepseek-v4.1-flash"
+    assert task.provider_override == "openrouter"
+    assert task.status == "ready"
+    comments = fake_hermes_env.db.list_comments(conn, tid)
+    assert any("[superpowers/review-escalation:rev-" in c.body for c in comments)
+
+    # Next tick dispatches Mom on the same card (status=running, model_override=mom) -> proceeds normally
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid,))
+    conn.commit()
+    verdict_mom = hook(session_id="run-8", is_first_turn=True)
+    assert isinstance(verdict_mom, dict)
+    assert "context" in verdict_mom
+    assert verdict_mom.get("action") != "block"
+    assert fake_hermes_env.db.get_task(conn, tid).status == "running"
+
+
+def test_worker_pre_llm_blocks_for_human_after_repeated_mom_failures(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import bootstrap
+
+    fake_hermes_env.config["calling_mom"]["advisor"]["enabled"] = False
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:mp] [Task 2/2] Hard [review]")
+    fake_hermes_env.db.set_model_override(conn, tid, "deepseek/deepseek-v4.1-flash", provider="openrouter")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Mom rejection 1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Mom rejection 2")
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid,))
+    conn.commit()
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    from pathlib import Path
+    skills_dir = str(Path(__file__).resolve().parent.parent / "skills")
+    hook = bootstrap.make_pre_llm_hook(skills_dir, ctx=mock_ctx)
+    verdict = hook(session_id="run-10", is_first_turn=True)
+    assert isinstance(verdict, dict)
+    assert verdict.get("action") == "block"
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.status == "blocked"
+    assert task.block_kind == "needs_input"

@@ -276,6 +276,29 @@ def set_model_override(
     return bool(kb.set_model_override(conn, task_id, model, provider=provider))
 
 
+def _self_reclaim_noop_signal(_pid: int, _sig: int) -> None:
+    """Signal stub for self-reclaim: avoids signalling the current worker PID or blocking on exit poll."""
+    raise ProcessLookupError("self-reclaim handoff")
+
+
+def reclaim_task_self(conn: Any, task_id: str, *, reason: str = "") -> bool:
+    """Release the current worker's claim back to ``ready`` without signalling our own PID.
+
+    Used when a running worker escalates its card to Mom in ``pre_llm_call`` (before spending
+    any tokens) so the dispatcher immediately re-dispatches the card with the Mom model override.
+    """
+    if not hasattr(kb, "reclaim_task"):
+        return False
+    return bool(
+        kb.reclaim_task(
+            conn,
+            task_id,
+            reason=reason or "superpowers model escalation handoff",
+            signal_fn=_self_reclaim_noop_signal,
+        )
+    )
+
+
 def link_tasks(conn: Any, parent_id: str, child_id: str) -> None:
     kb.link_tasks(conn, parent_id, child_id)
 

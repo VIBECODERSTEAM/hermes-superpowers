@@ -104,7 +104,7 @@ def register(ctx: Any) -> None:
     )
 
     # 3. Register lifecycle hooks (role-aware bootstrap, session handoff locking, + non-intrusive Calling Mom review escalation)
-    ctx.register_hook("pre_llm_call", bootstrap.make_pre_llm_hook(skills_dir))
+    ctx.register_hook("pre_llm_call", bootstrap.make_pre_llm_hook(skills_dir, ctx=ctx))
     ctx.register_hook("kanban_task_claimed", lambda **kw: escalation.on_task_claimed(ctx, **kw))
     ctx.register_hook("on_kanban_dispatch_tick", lambda **kw: escalation.on_dispatch_tick(ctx, **kw))
     ctx.register_hook("pre_tool_call", lambda **kw: escalation.on_pre_tool(ctx, **kw))

@@ -361,6 +361,25 @@ class FakeKanbanModule:
         self._record_event(conn, task_id, "model_override_set", {"model": model, "provider": provider})
         return True
 
+    def reclaim_task(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        *,
+        reason: Optional[str] = None,
+        signal_fn: Any = None,
+    ) -> bool:
+        task = self.get_task(conn, task_id)
+        if task is None or task.status != "running":
+            return False
+        conn.execute(
+            "UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?",
+            (self._now(), task_id),
+        )
+        conn.commit()
+        self._record_event(conn, task_id, "reclaimed", {"manual": True, "reason": reason or ""})
+        return True
+
     def link_tasks(self, conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:
         if parent_id == child_id:
             raise ValueError("cycle detected")

@@ -69,8 +69,10 @@ _MAX_TOKENS_REASONS = {"length", "max_tokens", "max_output_tokens"}
 _MOM_FIRST_REVIEW_SYSTEM = (
     "You are Mom, a senior engineering advisor helping a worker agent address its first code "
     "review rejection on a Kanban card. Do NOT take over the task and do NOT suggest delegating "
-    "to another model. In at most 120 words, explain the root cause of the reviewer's findings "
-    "and give 1-3 concrete, minimal fixes the worker should make and test before requesting review again."
+    "to another model. Address EVERY Critical and Important finding raised by the reviewer "
+    "(never stop after the first finding). In at most 220 words, explain the root cause of each "
+    "finding and give concrete, minimal fixes and verification tests the worker must run before "
+    "requesting review again."
 )
 
 _nudged_runs: set[tuple[str, str]] = set()
@@ -230,15 +232,52 @@ def analyze_card_reviews(
     }
 
 
-def _build_first_review_messages(task: Any, comments: list[Any]) -> list[dict[str, str]]:
-    recent = comments[-6:]
-    comment_text = "\n".join(
-        f"- [{c.author}] {(c.body or '')[:500]}" for c in recent
-    )
+def _format_card_body_for_mom(body: str) -> str:
+    """Preserve both the card header/links and the task-specific section at the tail."""
+    text = (body or "").strip()
+    if len(text) <= 2800:
+        return text
+    return f"{text[:1000]}\n\n[... middle contract omitted ...]\n\n{text[-1800:]}"
+
+
+def _build_first_review_messages(
+    task: Any,
+    comments: list[Any],
+    *,
+    reviewer_profile: str = "",
+) -> list[dict[str, str]]:
+    recent = comments[-8:]
+    rev_author = (reviewer_profile or "").strip().lower()
+    reviewer_indices: list[int] = []
+    for idx in range(len(recent) - 1, -1, -1):
+        author_l = (getattr(recent[idx], "author", "") or "").strip().lower()
+        body_l = (getattr(recent[idx], "body", "") or "").lstrip().lower()
+        if (
+            (rev_author and author_l == rev_author)
+            or author_l == "reviewer"
+            or body_l.startswith(("changes requested", "[review] changes requested"))
+        ):
+            reviewer_indices.append(idx)
+            if len(reviewer_indices) >= 2:
+                break
+    full_indices = set(reviewer_indices) if reviewer_indices else ({len(recent) - 1} if recent else set())
+
+    lines: list[str] = []
+    for idx, c in enumerate(recent):
+        limit = 4000 if idx in full_indices else 600
+        body = (getattr(c, "body", "") or "")
+        snippet = body if len(body) <= limit else f"{body[:limit]}... [truncated]"
+        lines.append(f"- [{c.author}] {snippet}")
+    comment_text = "\n".join(lines)
+
+    summary = (getattr(task, "summary", None) or "").strip()
+    summary_block = f"\nLatest card summary:\n{summary[:1200]}\n" if summary else ""
+    body_block = _format_card_body_for_mom(getattr(task, "body", "") or "")
     raw_user = (
         f"Card: {getattr(task, 'title', '')}\n"
-        f"{(getattr(task, 'body', '') or '')[:1600]}\n\n"
-        f"Recent card comments & reviewer findings:\n{comment_text}"
+        f"{body_block}\n"
+        f"{summary_block}\n"
+        f"Recent card comments & full reviewer findings:\n{comment_text}"
     )
     redacted = _hermes.redact_text(raw_user)
     return [
@@ -533,6 +572,7 @@ def request_mom_first_review_advice(
     max_tokens: int,
     alt_mom_provider: str = "",
     alt_mom_model: str = "",
+    reviewer_profile: str = "",
 ) -> str:
     """Start (or attach to) a persistent, deduplicated Mom-only consultation.
 
@@ -548,7 +588,7 @@ def request_mom_first_review_advice(
     if outcome == "in_flight":
         return "mom_advice_pending"
 
-    messages = _build_first_review_messages(task, comments)
+    messages = _build_first_review_messages(task, comments, reviewer_profile=reviewer_profile)
     done_event = threading.Event()
     t = threading.Thread(
         target=_run_mom_advisory_bg,
@@ -671,6 +711,7 @@ def process_card_escalation(
             timeout_s=timeout_s,
             wait_s=wait_s,
             max_tokens=int(sp_cfg["mom_advice_max_output_tokens"]),
+            reviewer_profile=reviewer_profile,
         )
         if outcome == "mom_advice_timed_out":
             _record_timeout_note_once(conn, task.id, rev_id, timeout_s)
@@ -784,6 +825,64 @@ def on_task_claimed(ctx: Any, task_id: str | None = None, board: str | None = No
             process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: on_task_claimed failed for %s: %s", task_id, exc)
+
+
+def check_worker_pre_llm(
+    ctx: Any,
+    *,
+    task_id: str,
+    board: str | None = None,
+) -> dict[str, str] | None:
+    """Evaluate review-failure escalation inside the worker before its first LLM call.
+
+    Essential under Hermes's multi-profile gateway multiplexer, where ``on_kanban_dispatch_tick``
+    and ``kanban_task_claimed`` run in the ``default`` profile without this profile's plugin/config.
+    If Stage 2 (Mom takeover) fires here, we pin ``model_override`` to Mom, self-reclaim the card
+    back to ``ready`` (clearing ``consecutive_failures``), and veto the current turn with zero LLM
+    tokens spent so the dispatcher immediately spawns Mom on the next tick.
+    """
+    if not task_id or not _hermes.has_kanban_db():
+        return None
+    try:
+        raw_cfg = _hermes.load_config()
+        routes = config.resolve_effective_mom_routes(raw_cfg)
+        if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
+            return None
+        with _hermes.connect_board(board) as conn:
+            res = process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
+            action = res.get("action")
+            if action == "escalated_to_mom":
+                prov = res.get("provider") or routes["mom_provider"]
+                mod = res.get("model") or routes["mom_model"]
+                _hermes.reclaim_task_self(
+                    conn,
+                    task_id,
+                    reason=f"Superpowers escalated card to Mom ({prov}/{mod}) after repeated review failures",
+                )
+                return {
+                    "action": "block",
+                    "message": (
+                        f"Superpowers escalated this card to Mom ({prov}/{mod}) after repeated failed reviews "
+                        "and re-queued it for Mom dispatch."
+                    ),
+                }
+            if action == "blocked_for_human":
+                return {
+                    "action": "block",
+                    "message": (
+                        "Superpowers paused this card for human guidance after repeated Mom review failures."
+                    ),
+                }
+            if action in {"blocked_max_tokens_error", "blocked_context_length_error"}:
+                return {
+                    "action": "block",
+                    "message": (
+                        f"Superpowers paused this card for human model-configuration remediation ({action})."
+                    ),
+                }
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: check_worker_pre_llm failed for %s: %s", task_id, exc)
+    return None
 
 
 def on_dispatch_tick(ctx: Any, board: str | None = None, **_: Any) -> None:
