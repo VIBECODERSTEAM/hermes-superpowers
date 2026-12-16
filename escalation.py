@@ -31,9 +31,10 @@ import time
 from typing import Any
 
 try:
-    from . import _hermes, config, state
+    from . import _hermes, activity, config, state
 except ImportError:
     import _hermes
+    import activity
     import config
     import state
 
@@ -338,6 +339,15 @@ def _escalate_context_length_error_to_human(
             ),
             kind="needs_input",
         )
+        activity.record_event(
+            conn,
+            task_id=task_id,
+            event="mom_advice_error",
+            actor="superpowers",
+            model=activity.format_model_label(model, provider),
+            summary=f"Context window exceeded: {reason}",
+            board=board,
+        )
 
 
 def _detect_max_tokens_exhausted(
@@ -431,6 +441,15 @@ def _escalate_max_tokens_error_to_human(
                 "Raise superpowers.mom_advice_max_output_tokens and unblock or post /retry."
             ),
             kind="needs_input",
+        )
+        activity.record_event(
+            conn,
+            task_id=task_id,
+            event="mom_advice_error",
+            actor="superpowers",
+            model=activity.format_model_label(model, provider),
+            summary=f"Exhausted mom_advice_max_output_tokens={max_tokens}: {reason}",
+            board=board,
         )
 
 
@@ -550,6 +569,17 @@ def _run_mom_advisory_bg(
                         f"({used_provider}/{used_model}, worker retains execution):\n{text}"
                     ),
                 )
+            fallback_tag = " (Alt Mom fallback)" if (used_provider, used_model) != (mom_provider, mom_model) else ""
+            activity.record_event(
+                conn,
+                task_id=task_id,
+                event="mom_advice",
+                actor="superpowers",
+                model=activity.format_model_label(used_model, used_provider),
+                summary=f"1st-review Mom advice posted{fallback_tag}: {text}",
+                board=board,
+                dedupe_key=f"sp_advice:{board or 'default'}:{task_id}:{rev_id}",
+            )
         state.finish_advisory(key, "completed", note="advice posted")
     except Exception as exc:
         logger.warning("superpowers: Mom first-review advice failed for %s: %s", task_id, exc)
@@ -734,6 +764,16 @@ def process_card_escalation(
                     "Read all prior reviewer findings and Mom advice before editing."
                 ),
             )
+        activity.record_event(
+            conn,
+            task_id=task.id,
+            event="mom_takeover",
+            actor="superpowers",
+            model=activity.format_model_label(mom_model, mom_provider),
+            summary=f"Escalated execution model to Mom after {active} failed reviews",
+            board=board,
+            dedupe_key=f"sp_takeover:{board or 'default'}:{task.id}:{rev_id}",
+        )
         return {"action": "escalated_to_mom", "model": mom_model, "provider": mom_provider}
 
     # Stage 3: Card already running on Mom and failed review again
@@ -753,6 +793,16 @@ def process_card_escalation(
                     ),
                     kind="needs_input",
                 )
+            activity.record_event(
+                conn,
+                task_id=task.id,
+                event="human_pause",
+                actor="superpowers",
+                model=activity.format_model_label(mom_model, mom_provider),
+                summary=f"Paused for human guidance after {info['mom_rejections']} failed Mom reviews",
+                board=board,
+                dedupe_key=f"sp_human_pause:{board or 'default'}:{task.id}:{rev_id}",
+            )
             return {"action": "blocked_for_human", "mom_rejections": info["mom_rejections"]}
         return {"action": "mom_retry_allowed", "mom_rejections": info["mom_rejections"]}
 

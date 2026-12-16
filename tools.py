@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import _hermes, config
+    from . import _hermes, activity, config
 except ImportError:
     import _hermes
+    import activity
     import config
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -1062,6 +1063,17 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 )
                 _hermes.complete_card(conn, target_planning.id, summary=f"Published plan {plan_slug}.")
 
+            log_res = activity.record_event(
+                conn,
+                task_id=task_ids[0] if task_ids else None,
+                event="plan_published",
+                actor="superpowers",
+                model=activity.default_profile_model() or "(chat)",
+                summary=f"Published plan '{plan_title}' ({len(task_ids)} tasks, final review {final_review_id})",
+                board=board,
+                project_dir=activity.resolve_project_dir(conn, explicit_project_dir=worktree),
+            )
+
         return json.dumps({
             "ok": True,
             "plan_slug": plan_slug,
@@ -1069,6 +1081,8 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
             "task_ids": task_ids,
             "final_review_id": final_review_id,
             "decision_id": decision_id,
+            "execution_log_card_id": log_res.get("log_card_id"),
+            "execution_log_path": log_res.get("log_path"),
             "warnings": warnings,
         })
     except Exception as exc:

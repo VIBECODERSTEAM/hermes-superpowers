@@ -54,6 +54,7 @@ def _is_chat_session() -> bool:
 
 def register(ctx: Any) -> None:
     _hermes = _load_local("_hermes")
+    activity = _load_local("activity")
     bootstrap = _load_local("bootstrap")
     cli = _load_local("cli")
     config = _load_local("config")
@@ -108,7 +109,11 @@ def register(ctx: Any) -> None:
     ctx.register_hook("kanban_task_claimed", lambda **kw: escalation.on_task_claimed(ctx, **kw))
     ctx.register_hook("on_kanban_dispatch_tick", lambda **kw: escalation.on_dispatch_tick(ctx, **kw))
     ctx.register_hook("pre_tool_call", lambda **kw: escalation.on_pre_tool(ctx, **kw))
-    ctx.register_hook("post_tool_call", lambda **kw: handoff.on_post_tool_call(**kw))
+    def _on_post_tool(**kw: Any) -> None:
+        handoff.on_post_tool_call(**kw)
+        activity.on_post_tool_call(**kw)
+
+    ctx.register_hook("post_tool_call", _on_post_tool)
     ctx.register_hook("transform_tool_result", lambda **kw: escalation.on_tool_result(ctx, **kw))
 
     # 4. Register non-shadowing /superpowers status command (deliberately do NOT shadow /using-superpowers!)

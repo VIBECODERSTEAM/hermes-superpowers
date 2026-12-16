@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
-    from . import _hermes, bootstrap, config
+    from . import _hermes, activity, bootstrap, config
 except ImportError:
     import _hermes
+    import activity
     import bootstrap
     import config
 
@@ -85,6 +86,15 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Apply flags and sync plugins.entries.superpowers.llm without interactive prompts",
     )
+
+    sp_log = sub.add_parser(
+        "log",
+        help="Sync and display the zero-LLM Superpowers execution & escalation log (and refresh the [execution-log] blocked card)",
+    )
+    sp_log.add_argument("--board", default=None, help="Kanban board slug (defaults to active board)")
+    sp_log.add_argument("--project-dir", default=None, help="Explicit project root directory")
+    sp_log.add_argument("--sync", action="store_true", help="Backfill existing board events/comments into execution-log.md and refresh the [execution-log] card")
+    sp_log.add_argument("--tail", type=int, default=25, help="Show the last N log entries (default: 25)")
 
 
 def _skills_root() -> Path:
@@ -837,10 +847,53 @@ def _cmd_setup(args: Any | None = None) -> int:
     return run_setup(args)
 
 
+def _cmd_log(args: Any | None = None) -> int:
+    board = getattr(args, "board", None) if args is not None else None
+    project_dir = getattr(args, "project_dir", None) if args is not None else None
+    do_sync = bool(getattr(args, "sync", False)) if args is not None else False
+    tail_n = max(1, int(getattr(args, "tail", 25) or 25)) if args is not None else 25
+
+    res = activity.sync_board_log(board=board, project_dir=project_dir) if do_sync else None
+    if res is None:
+        if not _hermes.has_kanban_db():
+            print("Hermes Kanban DB unavailable.")
+            return 1
+        with _hermes.connect_board(board) as conn:
+            resolved = activity.resolve_project_dir(conn, explicit_project_dir=project_dir)
+        if resolved is None or not (resolved / ".superpowers" / "logs" / "execution-log.md").is_file():
+            res = activity.sync_board_log(board=board, project_dir=project_dir)
+        else:
+            res = {
+                "ok": True,
+                "log_path": str(resolved / ".superpowers" / "logs" / "execution-log.md"),
+                "project_dir": str(resolved),
+                "events_synced": 0,
+            }
+
+    if not res.get("ok"):
+        print(f"Superpowers log error: {res.get('error')}")
+        return 1
+
+    log_path = Path(res["log_path"])
+    print(f"Execution log : {log_path}")
+    if res.get("log_card_id"):
+        print(f"Log card ID   : {res['log_card_id']} (blocked [execution-log] card on board '{board or 'default'}')")
+    if res.get("events_synced"):
+        print(f"Synced events : {res['events_synced']}")
+    print("")
+    if log_path.is_file():
+        lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        for line in lines[-tail_n:]:
+            print(line)
+    return 0
+
+
 def handle_cli(args: Any) -> int:
     cmd = getattr(args, "superpowers_cmd", None) or "status"
     if cmd == "doctor":
         return _cmd_doctor()
     if cmd == "setup":
         return _cmd_setup(args)
+    if cmd == "log":
+        return _cmd_log(args)
     return _cmd_status()

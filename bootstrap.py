@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:
-    from . import _hermes, config, escalation, handoff, state, tools
+    from . import _hermes, activity, config, escalation, handoff, state, tools
 except ImportError:
     import _hermes
+    import activity
     import config
     import escalation
     import handoff
@@ -239,6 +240,34 @@ def make_pre_llm_hook(skills_dir: str, *, ctx: Any = None):
                 return veto
 
         if role in {"implementer", "reviewer"}:
+            if is_first_turn and task_id and _hermes.has_kanban_db():
+                try:
+                    with _hermes.connect_board(board) as conn:
+                        t = _hermes.get_task(conn, task_id)
+                        prov_hint = getattr(t, "provider_override", None) if (t is not None and getattr(t, "model_override", None)) else None
+                        if not prov_hint:
+                            m_cfg = raw_cfg.get("model") if isinstance(raw_cfg, dict) else None
+                            if isinstance(m_cfg, dict) and (not model or model == m_cfg.get("default") or model == m_cfg.get("model")):
+                                prov_hint = str(m_cfg.get("provider") or "") or None
+                        activity.remember_run_model(task_id, model, provider=prov_hint)
+                        model_label = activity.get_run_model(task_id, task=t, raw_config=raw_cfg)
+                        ev_name = "review_started" if role == "reviewer" else "worker_started"
+                        summary_txt = (
+                            "Independent review run started"
+                            if role == "reviewer"
+                            else "Worker execution run started"
+                        )
+                        activity.record_event(
+                            conn,
+                            task_id=task_id,
+                            event=ev_name,
+                            actor=_hermes.current_profile(),
+                            model=model_label,
+                            summary=summary_txt,
+                            board=board,
+                        )
+                except Exception as exc:
+                    logger.warning("superpowers: activity pre_llm logging failed for %s: %s", task_id, exc)
             return {"context": cached[role]} if is_first_turn else None
 
         # Interactive Chat Controller
