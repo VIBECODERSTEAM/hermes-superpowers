@@ -321,6 +321,14 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
             }
             hpath.write_text(_render_handoff_markdown(meta, content), encoding="utf-8")
             state.set_pending_handoff(proj, meta)
+            linked_card_id = tools.attach_handoff_to_card(
+                project_dir=proj,
+                handoff_path=hpath,
+                board=board or None,
+                active_card_id=active_card_id,
+                key_files=key_files,
+                summary=summary,
+            )
 
             session_lock = "unlocked"
             if close_session:
@@ -346,6 +354,7 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "skills_to_load": load_skills,
                 "close_session": close_session,
                 "session_lock": session_lock,
+                "linked_card_id": linked_card_id,
                 "project_dir": str(proj),
             })
 

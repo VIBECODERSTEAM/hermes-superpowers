@@ -45,7 +45,7 @@ Run after Step 0A is confirmed:
 
 - Echo your understanding of the request and any technical constraints you discovered.
 - Ask **one focused question at a time** when the answer changes what gets built; otherwise state your call and reason as a proposal they can correct.
-- **Maintain `IDEA.MD` continuously:** After every question and user answer, update `IDEA.MD` with the updated understanding and the new Q/A entry, and periodically call `superpowers_brainstorm_card(action="update", task_id=..., summary=...)` so the Kanban dashboard reflects current progress.
+- **Maintain `IDEA.MD` & Stage Attachments continuously:** After every question and user answer, update `IDEA.MD` with the updated understanding and the new Q/A entry. Save any additional brainstorming/audit files (such as `AUDIT.md`) under `<project root>/.superpowers/attachments/` and periodically call `superpowers_brainstorm_card(action="update", task_id=..., summary=..., attachments=[...])` so all stage files and session handoffs stay linked directly on the Kanban card.
 - Play back each major component in 200-300 words and invite corrections.
 
 ## Step 2: Lay Out Approaches

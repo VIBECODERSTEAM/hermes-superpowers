@@ -412,3 +412,46 @@ def test_desktop_cwd_inside_hermes_home_still_auto_loads_and_resumes_profile_han
     assert created["handoff_path"] in ctx["context"]
     assert state.get_pending_handoff(str(project_dir)) is None
 
+
+def test_session_handoff_auto_links_handoff_and_key_files_onto_active_card(fake_hermes_env, tmp_path):
+    import handoff
+    import tools
+
+    project_dir = tmp_path / "proj-link"
+    project_dir.mkdir()
+    bs = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "start", "topic": "Mafia Audit", "project_dir": str(project_dir)}
+        )
+    )
+    card_id = bs["task_id"]
+    audit_file = project_dir / ".superpowers" / "attachments" / "AUDIT.md"
+    audit_file.write_text("# Audit Findings\n", encoding="utf-8")
+
+    created = json.loads(
+        handoff.handle_session_handoff(
+            {
+                "action": "create",
+                "project_dir": str(project_dir),
+                "stage": "brainstorming",
+                "status": "in_progress",
+                "summary": "Audit done; switching to lighter model.",
+                "content": "# Handoff\nFull audit context.",
+                "active_card_id": card_id,
+                "key_files": [str(audit_file)],
+                "session_id": "sess-link-1",
+            }
+        )
+    )
+    assert created["ok"] is True
+    assert created["linked_card_id"] == card_id
+
+    conn = fake_hermes_env.db.connection("default")
+    task = fake_hermes_env.db.get_task(conn, card_id)
+    hpath = Path(created["handoff_path"])
+    assert hpath.as_uri() in (task.body or "")
+    assert audit_file.as_uri() in (task.body or "")
+    assert "Session Handoffs" in (task.body or "")
+    comments = fake_hermes_env.db.list_comments(conn, card_id)
+    assert any(hpath.name in c.body for c in comments)
+

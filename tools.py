@@ -88,6 +88,11 @@ BRAINSTORM_CARD_SCHEMA: dict[str, Any] = {
         "summary": {"type": "string", "description": "Current understanding or final summary of stage decisions."},
         "spec_path": {"type": "string", "description": "Path to the Design Spec markdown file (defaults to <project_dir>/.superpowers/attachments/DESIGN.MD for planning)."},
         "plan_path": {"type": "string", "description": "Path to the Implementation Plan markdown file (defaults to <project_dir>/.superpowers/attachments/PLAN.MD for planning)."},
+        "attachments": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional extra file paths created during this stage (e.g. AUDIT.md, notes, diagrams) to link on the card.",
+        },
         "board": {"type": "string", "description": "Optional Kanban board slug (auto-resolves or creates project board if omitted)."},
     },
     "required": ["action"],
@@ -201,9 +206,89 @@ def ensure_plan_file(plan_path: Path, topic: str, summary: str = "") -> Path:
     return resolved
 
 
+_PRIMARY_STAGE_FILES = frozenset({"IDEA.MD", "DESIGN.MD", "PLAN.MD"})
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\([^)]+\)")
+
+
 def _extract_existing_link(body: str, label: str) -> str:
     m = re.search(rf"(?m)^- \*\*{re.escape(label)}:\*\* (.+)$", body or "")
     return m.group(1).strip() if m else ""
+
+
+def _extract_existing_links(body: str, label: str) -> list[str]:
+    raw = _extract_existing_link(body, label)
+    return _MD_LINK_RE.findall(raw) if raw else []
+
+
+def _extract_existing_summary(body: str) -> str:
+    m = re.search(r"(?ms)^### Task Understanding & Decisions\s*\n([\s\S]*)$", body or "")
+    return m.group(1).strip() if m else ""
+
+
+def _resolve_file_path(path_str: str, project_dir: str | Path) -> Path:
+    p = Path(path_str).expanduser()
+    if not p.is_absolute():
+        p = Path(project_dir).expanduser().resolve() / p
+    return p.resolve()
+
+
+def _discover_extra_attachment_links(project_dir: str | Path) -> list[str]:
+    att_dir = attachments_dir(project_dir)
+    if not att_dir.is_dir():
+        return []
+    links: list[str] = []
+    for item in sorted(att_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not item.is_file() or item.name.startswith("."):
+            continue
+        if item.name.upper() in _PRIMARY_STAGE_FILES:
+            continue
+        links.append(_file_link(str(item)))
+    return links
+
+
+def _discover_handoff_links(project_dir: str | Path) -> list[str]:
+    hdir = handoffs_dir(project_dir)
+    if not hdir.is_dir():
+        return []
+    files = sorted(hdir.glob("HANDOFF-*.md"), key=lambda p: p.stem, reverse=True)
+    return [_file_link(str(f)) for f in files]
+
+
+def _merge_links(*groups: list[str]) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for link in group:
+            clean = str(link or "").strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                merged.append(clean)
+    return merged
+
+
+def _paths_to_extra_links(
+    paths: list[str] | tuple[str, ...] | None,
+    project_dir: str | Path,
+    *,
+    skip_inbox: bool = False,
+) -> list[str]:
+    if not paths:
+        return []
+    inbox_root = inbox_dir(project_dir)
+    handoff_root = handoffs_dir(project_dir)
+    links: list[str] = []
+    for raw in paths:
+        if not raw or not str(raw).strip():
+            continue
+        resolved = _resolve_file_path(str(raw).strip(), project_dir)
+        if resolved.name.upper() in _PRIMARY_STAGE_FILES:
+            continue
+        if handoff_root in resolved.parents:
+            continue
+        if skip_inbox and inbox_root in resolved.parents:
+            continue
+        links.append(_file_link(str(resolved)))
+    return links
 
 
 def _render_stage_body(
@@ -214,6 +299,8 @@ def _render_stage_body(
     summary: str,
     spec_link: str = "",
     plan_link: str = "",
+    extra_links: list[str] | None = None,
+    handoff_links: list[str] | None = None,
     completed: bool = False,
 ) -> str:
     stage_norm = "planning" if stage == "planning" else "brainstorming"
@@ -245,6 +332,10 @@ def _render_stage_body(
         lines.append(f"- **Design Spec:** {spec_link}")
     if plan_link:
         lines.append(f"- **Implementation Plan:** {plan_link}")
+    if extra_links:
+        lines.append(f"- **Additional Files:** {', '.join(extra_links)}")
+    if handoff_links:
+        lines.append(f"- **Session Handoffs:** {', '.join(handoff_links)}")
     lines.extend(["", "### Task Understanding & Decisions", summary.strip() or default_summary])
     return "\n".join(lines) + "\n"
 
@@ -276,6 +367,7 @@ def start_brainstorm_card(
     idea_path: str | None = None,
     spec_path: str | None = None,
     plan_path: str | None = None,
+    attachments: list[str] | None = None,
     summary: str = "",
     parent_task_id: str | None = None,
     board: str | None = None,
@@ -325,6 +417,11 @@ def start_brainstorm_card(
     human_marker = routes["human_marker"] or "[human]"
     local_marker = routes["local_only_marker"] or "[local-only]"
     title = f"[{stage_norm}] {human_marker} {local_marker} {clean_topic}"
+    extra_links = _merge_links(
+        _discover_extra_attachment_links(proj),
+        _paths_to_extra_links(attachments, proj),
+    )
+    handoff_links = _discover_handoff_links(proj)
     body = _render_stage_body(
         stage=stage_norm,
         idea_link=_file_link(str(target_idea)),
@@ -332,6 +429,8 @@ def start_brainstorm_card(
         summary=summary,
         spec_link=_file_link(str(target_design)) if target_design else "",
         plan_link=_file_link(str(target_plan)) if target_plan else "",
+        extra_links=extra_links,
+        handoff_links=handoff_links,
         completed=False,
     )
     block_reason = (
@@ -404,6 +503,7 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                 idea_path=args.get("idea_path"),
                 spec_path=args.get("spec_path"),
                 plan_path=args.get("plan_path"),
+                attachments=args.get("attachments"),
                 summary=str(args.get("summary") or ""),
                 parent_task_id=args.get("parent_task_id"),
                 board=board,
@@ -442,6 +542,15 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                 if args.get("plan_path")
                 else _extract_existing_link(existing_body, "Implementation Plan")
             )
+            extra_links = _merge_links(
+                _extract_existing_links(existing_body, "Additional Files"),
+                _discover_extra_attachment_links(project_dir),
+                _paths_to_extra_links(args.get("attachments"), project_dir),
+            )
+            handoff_links = _merge_links(
+                _discover_handoff_links(project_dir),
+                _extract_existing_links(existing_body, "Session Handoffs"),
+            )
             summary = str(args.get("summary") or "").strip()
 
             if action == "update":
@@ -449,9 +558,11 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                     stage=stage,
                     idea_link=idea_link,
                     project_dir=project_dir,
-                    summary=summary,
+                    summary=summary or _extract_existing_summary(existing_body),
                     spec_link=spec_link,
                     plan_link=plan_link,
+                    extra_links=extra_links,
+                    handoff_links=handoff_links,
                     completed=False,
                 )
                 _hermes.update_card(conn, task_id, body=new_body)
@@ -470,9 +581,11 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                     stage=stage,
                     idea_link=idea_link,
                     project_dir=project_dir,
-                    summary=summary or f"{label} finished and approved.",
+                    summary=summary or _extract_existing_summary(existing_body) or f"{label} finished and approved.",
                     spec_link=spec_link,
                     plan_link=plan_link,
+                    extra_links=extra_links,
+                    handoff_links=handoff_links,
                     completed=True,
                 )
                 _hermes.update_card(conn, task_id, body=new_body)
@@ -525,6 +638,8 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                             summary="Brainstorming approved. Interactive design & planning session in progress in Hermes chat.",
                             spec_link=next_spec_link,
                             plan_link=next_plan_link,
+                            extra_links=extra_links,
+                            handoff_links=handoff_links,
                             completed=False,
                         )
                         plan_card_id = _hermes.create_card(
@@ -552,6 +667,73 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
         return json.dumps({"ok": False, "error": f"Unknown action: {action!r}"})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
+def attach_handoff_to_card(
+    *,
+    project_dir: str | Path,
+    handoff_path: str | Path,
+    board: str | None = None,
+    active_card_id: str = "",
+    key_files: list[str] | tuple[str, ...] | None = None,
+    summary: str = "",
+) -> str | None:
+    """Attach a saved ``HANDOFF-*.md`` link (and any extra stage files like AUDIT.md) onto the active milestone card."""
+    if not _hermes.has_kanban_db():
+        return None
+    proj = Path(project_dir).expanduser().resolve()
+    resolved_board = (board or "").strip() or None
+    if resolved_board is None:
+        try:
+            resolved_board, _ = _hermes.ensure_project_board(proj, explicit_board=None)
+        except Exception:
+            resolved_board = None
+    try:
+        with _hermes.connect_board(resolved_board) as conn:
+            task = _hermes.get_task(conn, active_card_id) if active_card_id else None
+            if task is None:
+                task = _find_active_stage_card(conn, "planning") or _find_active_stage_card(conn, "brainstorming")
+            if task is None:
+                return None
+
+            stage = _detect_stage_from_title(task.title)
+            existing_body = task.body or ""
+            idea_link = _extract_existing_link(existing_body, "Idea & Q/A Log") or _file_link(
+                str(attachments_dir(proj) / "IDEA.MD")
+            )
+            spec_link = _extract_existing_link(existing_body, "Design Spec")
+            plan_link = _extract_existing_link(existing_body, "Implementation Plan")
+            extra_links = _merge_links(
+                _extract_existing_links(existing_body, "Additional Files"),
+                _discover_extra_attachment_links(proj),
+                _paths_to_extra_links(list(key_files or ()), proj, skip_inbox=True),
+            )
+            handoff_link = _file_link(str(handoff_path))
+            handoff_links = _merge_links(
+                [handoff_link],
+                _discover_handoff_links(proj),
+                _extract_existing_links(existing_body, "Session Handoffs"),
+            )
+            existing_summary = _extract_existing_summary(existing_body)
+            new_body = _render_stage_body(
+                stage=stage,
+                idea_link=idea_link,
+                project_dir=str(proj),
+                summary=existing_summary or summary,
+                spec_link=spec_link,
+                plan_link=plan_link,
+                extra_links=extra_links,
+                handoff_links=handoff_links,
+                completed=(task.status == "done"),
+            )
+            _hermes.update_card(conn, task.id, body=new_body)
+            note = f"Session refreshed — handoff saved to {handoff_link}"
+            if summary:
+                note += f" ({summary})"
+            _hermes.add_comment(conn, task.id, author="superpowers", body=note)
+            return str(task.id)
+    except Exception:
+        return None
 
 
 def _check_verify_command(cmd: str, allowlist: list[str]) -> str | None:
@@ -850,6 +1032,14 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 p_idea_link = idea_link or _extract_existing_link(existing_p_body, "Idea & Q/A Log") or "`IDEA.MD`"
                 p_proj_match = re.search(r"(?m)^- \*\*Project Root:\*\* `([^`]+)`$", existing_p_body)
                 p_proj = p_proj_match.group(1) if p_proj_match else str(worktree)
+                p_extra_links = _merge_links(
+                    _extract_existing_links(existing_p_body, "Additional Files"),
+                    _discover_extra_attachment_links(p_proj),
+                )
+                p_handoff_links = _merge_links(
+                    _discover_handoff_links(p_proj),
+                    _extract_existing_links(existing_p_body, "Session Handoffs"),
+                )
                 updated_p_body = _render_stage_body(
                     stage="planning",
                     idea_link=p_idea_link,
@@ -857,6 +1047,8 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                     summary=f"Implementation plan approved and published as `[plan:{plan_slug}]`.",
                     spec_link=spec_link,
                     plan_link=plan_link,
+                    extra_links=p_extra_links,
+                    handoff_links=p_handoff_links,
                     completed=True,
                 )
                 _hermes.update_card(conn, target_planning.id, body=updated_p_body)

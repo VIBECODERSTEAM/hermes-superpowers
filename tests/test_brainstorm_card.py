@@ -312,3 +312,52 @@ def test_ensure_project_board_activates_newly_created_board(fake_hermes_env, tmp
     assert created is True
     assert slug == "mafiaonline-factory"
     assert switched == ["mafiaonline-factory"]
+
+
+def test_brainstorm_card_auto_links_extra_attachments_and_explicit_files(fake_hermes_env, tmp_path):
+    import tools
+
+    project_dir = tmp_path / "proj-files"
+    project_dir.mkdir()
+    start_res = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "start", "topic": "Audit Test", "project_dir": str(project_dir)}
+        )
+    )
+    task_id = start_res["task_id"]
+
+    # Create an extra file in .superpowers/attachments/ (e.g. AUDIT.md) AND an explicit external file
+    audit_file = project_dir / ".superpowers" / "attachments" / "AUDIT.md"
+    audit_file.write_text("# Audit\n", encoding="utf-8")
+    notes_file = project_dir / "docs" / "notes.md"
+    notes_file.parent.mkdir(parents=True)
+    notes_file.write_text("# Notes\n", encoding="utf-8")
+
+    upd = json.loads(
+        tools.handle_brainstorm_card(
+            {
+                "action": "update",
+                "task_id": task_id,
+                "summary": "Audit complete.",
+                "attachments": [str(notes_file)],
+            }
+        )
+    )
+    assert upd["ok"] is True
+
+    conn = fake_hermes_env.db.connection("default")
+    task = fake_hermes_env.db.get_task(conn, task_id)
+    assert audit_file.as_uri() in (task.body or "")
+    assert notes_file.as_uri() in (task.body or "")
+    assert "Additional Files" in (task.body or "")
+
+    # Subsequent update without re-passing attachments still preserves both links
+    upd2 = json.loads(
+        tools.handle_brainstorm_card(
+            {"action": "update", "task_id": task_id, "summary": "Second update."}
+        )
+    )
+    assert upd2["ok"] is True
+    task2 = fake_hermes_env.db.get_task(conn, task_id)
+    assert audit_file.as_uri() in (task2.body or "")
+    assert notes_file.as_uri() in (task2.body or "")

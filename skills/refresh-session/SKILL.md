@@ -34,7 +34,7 @@ Call `superpowers_session_handoff(action="create", ...)` with thorough, high-sig
 6. **Exact First Step for the Next Session** — the immediate concrete action to take after reading the handoff and loading stage skills.
 
 The tool automatically:
-- Saves `<project>/.superpowers/handoffs/HANDOFF-YYYY-MM-DD_HHMMSS.md`,
+- Saves `<project>/.superpowers/handoffs/HANDOFF-YYYY-MM-DD_HHMMSS.md` and links it (along with any extra stage files such as `AUDIT.md` in `.superpowers/attachments/` or `key_files`) directly onto the active Kanban milestone card,
 - Selects only the active stage's `skills_to_load` (new sessions start clean with no prior skills loaded, so finished skills are never carried over while later-stage skills remain free to load when you advance),
 - Marks the handoff pending for auto-load on turn 1 of the next fresh chat session in this project, and
 - **Hard-locks the current `session_id`** (immediately or via the `post_tool_call` hook when `session_lock` is `locking_on_return`) so any accidental follow-up message in this window is blocked before inference with a reminder to open a new session.
