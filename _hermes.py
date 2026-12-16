@@ -328,6 +328,47 @@ def set_current_board(slug: str) -> bool:
         return False
 
 
+def register_board_in_calling_mom(slug: str) -> bool:
+    """Append ``slug`` to enabled ``calling_mom.{advisor,answer}.boards`` lists in config.yaml (idempotent).
+
+    Only updates sections that are not explicitly disabled and already use a ``boards`` list;
+    never alters Mom/Alt-Mom/Olymp models or disabled sections.
+    """
+    clean = str(slug or "").strip()
+    if not clean or clean.lower() == "default":
+        return False
+    try:
+        raw = load_config()
+        if not isinstance(raw, dict):
+            return False
+        import copy
+
+        cfg = copy.deepcopy(raw)
+        cm = cfg.get("calling_mom")
+        if not isinstance(cm, dict):
+            return False
+        changed = False
+        for section_name in ("advisor", "answer"):
+            sec = cm.get(section_name)
+            if not isinstance(sec, dict):
+                continue
+            if sec.get("enabled") is False:
+                continue
+            boards = sec.get("boards")
+            if not isinstance(boards, list):
+                continue
+            if clean not in boards:
+                sec["boards"] = [*boards, clean]
+                changed = True
+        if changed:
+            save_config(cfg)
+            return True
+        return False
+    except Exception as exc:
+        logger.debug("superpowers: could not register board %r in calling_mom config: %s", clean, exc)
+        return False
+
+
 def ensure_project_board(
     project_dir: str | Path | None = None,
     *,
@@ -352,6 +393,7 @@ def ensure_project_board(
         try:
             create_board(req, name=req, default_workdir=str(proj))
             set_current_board(req)
+            register_board_in_calling_mom(req)
             return (req, True)
         except Exception as exc:
             logger.warning("superpowers: could not create explicit board %r: %s", req, exc)
@@ -395,6 +437,7 @@ def ensure_project_board(
             default_workdir=str(proj),
         )
         set_current_board(proj_slug)
+        register_board_in_calling_mom(proj_slug)
         return (proj_slug, True)
     except Exception as exc:
         logger.warning("superpowers: could not auto-create project board %r: %s", proj_slug, exc)

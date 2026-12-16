@@ -314,6 +314,54 @@ def test_ensure_project_board_activates_newly_created_board(fake_hermes_env, tmp
     assert switched == ["mafiaonline-factory"]
 
 
+def test_ensure_project_board_auto_registers_board_in_calling_mom_advisor_and_answer(
+    fake_hermes_env, tmp_path, monkeypatch
+):
+    import _hermes
+
+    fake_hermes_env.config["calling_mom"]["advisor"] = {
+        "enabled": True,
+        "boards": ["default", "mafia-online"],
+    }
+    fake_hermes_env.config["calling_mom"]["answer"] = {
+        "enabled": True,
+        "boards": ["mafia-online"],
+    }
+
+    proj = tmp_path / "mafiaonline_factory"
+    proj.mkdir()
+    boards: list[dict] = [{"slug": "default", "name": "Default", "default_workdir": None}]
+
+    monkeypatch.setattr(_hermes, "list_boards", lambda include_archived=False: list(boards))
+    monkeypatch.setattr(
+        _hermes,
+        "create_board",
+        lambda slug, *, name=None, description="", default_workdir=None: boards.append(
+            {"slug": slug, "name": name or slug, "default_workdir": default_workdir}
+        )
+        or {"slug": slug},
+    )
+    monkeypatch.setattr(_hermes, "set_current_board", lambda slug: True)
+
+    slug, created = _hermes.ensure_project_board(proj)
+    assert created is True
+    assert slug == "mafiaonline-factory"
+    assert "mafiaonline-factory" in fake_hermes_env.config["calling_mom"]["advisor"]["boards"]
+    assert "mafiaonline-factory" in fake_hermes_env.config["calling_mom"]["answer"]["boards"]
+    # Existing boards and mom settings preserved intact
+    assert "mafia-online" in fake_hermes_env.config["calling_mom"]["advisor"]["boards"]
+    assert fake_hermes_env.config["calling_mom"]["mom"]["model"] == "deepseek/deepseek-v4.1-flash"
+    saves_after_first = len(fake_hermes_env.saved_configs)
+    assert saves_after_first == 1
+
+    # Second call is idempotent (no duplicate entries, no redundant save)
+    slug2, created2 = _hermes.ensure_project_board(proj)
+    assert created2 is False
+    assert slug2 == "mafiaonline-factory"
+    assert fake_hermes_env.config["calling_mom"]["advisor"]["boards"].count("mafiaonline-factory") == 1
+    assert len(fake_hermes_env.saved_configs) == saves_after_first
+
+
 def test_brainstorm_card_auto_links_extra_attachments_and_explicit_files(fake_hermes_env, tmp_path):
     import tools
 

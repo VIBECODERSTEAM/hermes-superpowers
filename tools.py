@@ -874,6 +874,8 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
         task_ids: list[str] = []
 
         with _hermes.connect_board(board) as conn:
+            if board and str(board).strip().lower() != "default":
+                _hermes.register_board_in_calling_mom(str(board).strip())
             for idx, node in enumerate(nodes, 1):
                 parent_set: list[str] = []
                 for dep_key in node["depends_on"]:
@@ -1082,6 +1084,8 @@ def handle_plan_status(args: dict[str, Any] | None, **_: Any) -> str:
     tag = f"[plan:{plan_slug}]"
     try:
         with _hermes.connect_board(board) as conn:
+            if board and str(board).strip().lower() != "default":
+                _hermes.register_board_in_calling_mom(str(board).strip())
             tasks = [t for t in _hermes.list_tasks(conn) if tag in (t.title or "")]
             cards = []
             final_done = False
