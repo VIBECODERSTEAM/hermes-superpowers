@@ -68,6 +68,14 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert rev_res is not None
     assert "Kanban Code Reviewer" in rev_res["context"]
     assert "kanban_request_changes" in rev_res["context"]
+    assert "<prev_sha>..HEAD" in rev_res["context"]
+    assert "callers" in rev_res["context"].lower()
+    assert "verified" in rev_res["context"].lower()
+
+    review_skill = (ROOT / "skills" / "requesting-code-review" / "SKILL.md").read_text(encoding="utf-8")
+    assert "<prev_sha>..HEAD" in review_skill
+    assert "Trace Compatibility & Callers" in review_skill
+    assert "Avoid Redundant Full `verify:` Re-Runs" in review_skill
 
 
 def test_using_superpowers_slash_invocation_auto_creates_brainstorm_card_once_per_session(
