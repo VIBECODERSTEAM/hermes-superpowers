@@ -555,6 +555,14 @@ def sync_board_log(
         routes = config.resolve_effective_mom_routes(raw_cfg)
         worker_default = default_profile_model(raw_cfg) or "(worker default)"
         reviewer_prof = routes["reviewer_profile"] or "reviewer"
+        reviewer_model = ""
+        try:
+            rev_cfg = _hermes.load_profile_config(reviewer_prof)
+            reviewer_model = default_profile_model(rev_cfg)
+        except Exception:
+            reviewer_model = ""
+        if not reviewer_model:
+            reviewer_model = f"({reviewer_prof} model)"
 
         synced = 0
         latest_tid: str | None = None
@@ -636,14 +644,40 @@ def sync_board_log(
                     }
                     if _append_log_entry(resolved_proj, entry):
                         synced += 1
+                elif kind == "claimed":
+                    is_rev = str(payload.get("source_status") or "").lower() == "review"
+                    run_num = payload.get("run_id")
+                    run_tag = f"run #{run_num} " if run_num is not None else ""
+                    ev_name = "review_started" if is_rev else "worker_started"
+                    actor = reviewer_prof if is_rev else str(t.assignee or "worker")
+                    model_str = reviewer_model if is_rev else (active_override or worker_default)
+                    summ = (
+                        f"Independent review {run_tag}started"
+                        if is_rev
+                        else f"Worker execution {run_tag}started"
+                    )
+                    entry = {
+                        "ts": float(ev_ts),
+                        "time": _utc_iso(ev_ts),
+                        "board": board or "default",
+                        "task_id": t.id,
+                        "task_title": t.title,
+                        "event": ev_name,
+                        "actor": actor,
+                        "model": model_str,
+                        "summary": summ,
+                        "dedupe_key": f"kb_event:{board or 'default'}:{t.id}:{ev_id}",
+                    }
+                    if _append_log_entry(resolved_proj, entry):
+                        synced += 1
                 elif kind in {"review_requested", "changes_requested", "completed", "blocked", "reclaimed"}:
                     if kind == "changes_requested":
                         actor = str(payload.get("reviewer") or reviewer_prof)
-                        model_str = f"({actor} model)"
+                        model_str = reviewer_model
                         summ = str(payload.get("reason") or "Changes requested")
                     elif kind == "completed":
                         actor = str(t.assignee or reviewer_prof)
-                        model_str = active_override or (f"({actor} model)" if actor == reviewer_prof else worker_default)
+                        model_str = active_override or (reviewer_model if actor == reviewer_prof else worker_default)
                         summ = str(payload.get("summary") or t.summary or "Completed")
                     elif kind == "blocked":
                         actor = str(t.assignee or "worker")
@@ -675,6 +709,26 @@ def sync_board_log(
         md_path, jsonl_path = _log_paths(resolved_proj)
         all_events = _read_events(jsonl_path)
         all_events.sort(key=lambda r: float(r.get("ts") or 0.0))
+        if all_events and synced > 0:
+            with _LOG_LOCK:
+                header = (
+                    f"# Superpowers Execution & Escalation Log\n\n"
+                    f"- **Project Root:** `{resolved_proj}`\n"
+                    f"- **Updated:** `{_utc_iso()}`\n\n"
+                    "| Time (UTC) | Card | Event | Actor | Model | Details |\n"
+                    "|---|---|---|---|---|---|\n"
+                )
+                rows_md = []
+                for entry in all_events:
+                    card_col = f"`{entry['task_id']}`" if entry.get("task_id") else "—"
+                    if entry.get("task_title"):
+                        card_col = f"`{entry['task_id']}` {_clean_one_line(entry['task_title'], limit=55)}"
+                    rows_md.append(
+                        f"| `{entry['time']}` | {card_col} | `{entry['event']}` | "
+                        f"`{entry.get('actor') or '—'}` | `{entry.get('model') or '—'}` | "
+                        f"{_clean_one_line(entry.get('summary'), limit=220)} |\n"
+                    )
+                md_path.write_text(header + "".join(rows_md), encoding="utf-8")
         body = _render_log_card_body(
             project_dir=resolved_proj,
             tasks=tasks,
