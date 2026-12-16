@@ -569,13 +569,24 @@ def collect_board_token_usage(
     return rows_out
 
 
-def _format_token_usage_markdown(rows: list[dict[str, Any]], *, since_ts: float = 0.0) -> list[str]:
+def _format_token_usage_markdown(
+    rows: list[dict[str, Any]],
+    *,
+    since_ts: float = 0.0,
+    board: str | None = None,
+    profile: str | None = None,
+) -> list[str]:
     scope = f"Since {_utc_iso(since_ts)}" if since_ts > 0.0 else "All Plan Cards"
+    prof = (profile or "").strip()
+    prefix = f"hermes -p {prof}" if prof and prof != "default" else "hermes"
+    board_flag = f" --board {board}" if board and board != "default" else ""
+    reset_hint = f"_Reset token counter:_ `{prefix} superpowers log{board_flag} --reset-tokens`"
     if not rows or not any(r["count"] > 0 for r in rows):
         if since_ts > 0.0:
             return [
                 f"## Token Usage Summary ({scope})",
                 "_Token counter reset — no completed runs recorded since reset yet._",
+                reset_hint,
                 "",
             ]
         return []
@@ -600,6 +611,8 @@ def _format_token_usage_markdown(rows: list[dict[str, Any]], *, since_ts: float 
         f"| **Total** | **{tot_c}** | | **{tot_in:,}** | **{tot_out:,}** | **{tot_cr:,}** | **{tot_all:,}** |"
     )
     lines.append("")
+    lines.append(reset_hint)
+    lines.append("")
     return lines
 
 
@@ -611,6 +624,8 @@ def _render_log_card_body(
     focus_task_id: str | None = None,
     token_rows: list[dict[str, Any]] | None = None,
     token_since_ts: float = 0.0,
+    board: str | None = None,
+    profile: str | None = None,
 ) -> str:
     md_path, _ = _log_paths(project_dir)
     log_link = _file_link(md_path)
@@ -661,7 +676,14 @@ def _render_log_card_body(
         lines.append("")
 
     if token_rows is not None:
-        lines.extend(_format_token_usage_markdown(token_rows, since_ts=token_since_ts))
+        lines.extend(
+            _format_token_usage_markdown(
+                token_rows,
+                since_ts=token_since_ts,
+                board=board,
+                profile=profile,
+            )
+        )
 
     lines.append("## Recent Activity Across All Cards")
     recent = list(reversed(events[-15:]))
@@ -807,6 +829,8 @@ def record_event(
                 focus_task_id=task.id if task is not None else None,
                 token_rows=token_rows,
                 token_since_ts=since_ts,
+                board=board,
+                profile=(getattr(task, "assignee", None) if task is not None else None) or _hermes.current_profile(),
             )
             log_card_id = _find_or_create_log_card(conn, board=board, body=body)
 
@@ -1050,6 +1074,8 @@ def sync_board_log(
             focus_task_id=latest_tid,
             token_rows=token_rows,
             token_since_ts=since_ts,
+            board=board,
+            profile=_hermes.current_profile(),
         )
         log_card_id = _find_or_create_log_card(conn, board=board, body=body)
         return {

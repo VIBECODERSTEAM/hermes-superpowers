@@ -745,6 +745,7 @@ def test_execution_log_card_renders_token_usage_summary_by_role(fake_hermes_env,
     assert "Superpowers Takeover" in body and "80,000" in body
     assert "Calling Mom Takeover" in body and "90,000" in body
     assert "Calling Mom Advice" in body and "2,000" in body and "150" in body
+    assert "--reset-tokens" in body
 
     # Reset token usage baseline -> prior runs excluded, card shows clean reset
     reset_ts = fake_hermes_env.db._clock + 10
