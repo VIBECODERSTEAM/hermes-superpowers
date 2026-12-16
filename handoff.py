@@ -15,31 +15,19 @@ except ImportError:
     import state
     import tools
 
-_STAGE_SKILL_DEFAULTS: dict[str, tuple[list[str], list[str]]] = {
-    "brainstorming": (
-        ["superpowers:brainstorming"],
-        [],
-    ),
-    "planning": (
-        ["superpowers:writing-plans", "superpowers:kanban-driven-development"],
-        ["superpowers:brainstorming"],
-    ),
-    "polishing": (
-        [
-            "superpowers:systematic-debugging",
-            "superpowers:verification-before-completion",
-            "superpowers:test-driven-development",
-        ],
-        ["superpowers:brainstorming", "superpowers:writing-plans"],
-    ),
-    "finishing": (
-        ["superpowers:finishing-a-development-branch", "superpowers:verification-before-completion"],
-        ["superpowers:brainstorming", "superpowers:writing-plans"],
-    ),
-    "maintenance": (
-        ["superpowers:verification-before-completion"],
-        ["superpowers:brainstorming", "superpowers:writing-plans"],
-    ),
+_STAGE_SKILL_DEFAULTS: dict[str, list[str]] = {
+    "brainstorming": ["superpowers:brainstorming"],
+    "planning": ["superpowers:writing-plans", "superpowers:kanban-driven-development"],
+    "polishing": [
+        "superpowers:systematic-debugging",
+        "superpowers:verification-before-completion",
+        "superpowers:test-driven-development",
+    ],
+    "finishing": [
+        "superpowers:finishing-a-development-branch",
+        "superpowers:verification-before-completion",
+    ],
+    "maintenance": ["superpowers:verification-before-completion"],
 }
 
 _REFRESH_CMD_RE = re.compile(
@@ -61,7 +49,7 @@ SESSION_HANDOFF_SCHEMA: dict[str, Any] = {
         "stage": {
             "type": "string",
             "enum": ["brainstorming", "planning", "polishing", "finishing", "maintenance"],
-            "description": "Active workflow stage for the next session (determines which skills to load/skip).",
+            "description": "Active workflow stage for the next session (determines which skills to load).",
         },
         "status": {
             "type": "string",
@@ -92,12 +80,7 @@ SESSION_HANDOFF_SCHEMA: dict[str, Any] = {
         "skills_to_load": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Optional override list of Superpowers skills to load in the next session.",
-        },
-        "skills_to_skip": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Optional override list of finished/unused skills to skip in the next session.",
+            "description": "Optional override list of Superpowers skills to load when starting the next session.",
         },
         "close_session": {
             "type": "boolean",
@@ -132,27 +115,20 @@ def resolve_stage_skills(
     status: str = "in_progress",
     *,
     skills_to_load: list[str] | None = None,
-    skills_to_skip: list[str] | None = None,
-) -> tuple[list[str], list[str]]:
-    """Return ``(skills_to_load, skills_to_skip)`` tailored to ``stage`` and ``status``."""
+) -> list[str]:
+    """Return ``skills_to_load`` tailored to ``stage`` and ``status``."""
     stage_norm = (stage or "polishing").strip().lower()
     status_norm = (status or "in_progress").strip().lower()
 
     if status_norm == "finished" and stage_norm in {"brainstorming", "planning"}:
-        # Stage finished: move forward rather than reloading the completed stage skill
         next_stage = "planning" if stage_norm == "brainstorming" else "finishing"
-        default_load, default_skip = _STAGE_SKILL_DEFAULTS[next_stage]
+        default_load = _STAGE_SKILL_DEFAULTS[next_stage]
     elif status_norm == "finished" and stage_norm not in {"finishing"}:
-        default_load, default_skip = _STAGE_SKILL_DEFAULTS["finishing"]
+        default_load = _STAGE_SKILL_DEFAULTS["finishing"]
     else:
-        default_load, default_skip = _STAGE_SKILL_DEFAULTS.get(
-            stage_norm, _STAGE_SKILL_DEFAULTS["polishing"]
-        )
+        default_load = _STAGE_SKILL_DEFAULTS.get(stage_norm, _STAGE_SKILL_DEFAULTS["polishing"])
 
-    load_list = _dedupe(list(skills_to_load)) if skills_to_load is not None else list(default_load)
-    skip_list = _dedupe(list(skills_to_skip)) if skills_to_skip is not None else list(default_skip)
-    skip_list = [s for s in skip_list if s not in load_list]
-    return load_list, skip_list
+    return _dedupe(list(skills_to_load)) if skills_to_load is not None else list(default_load)
 
 
 def _next_handoff_path(directory: Path, now: datetime.datetime | None = None) -> tuple[Path, str]:
@@ -187,7 +163,6 @@ def _render_handoff_markdown(meta: dict[str, Any], body: str) -> str:
         f"active_card_id: {_yaml_quote(meta.get('active_card_id') or '')}",
         f"summary: {_yaml_quote(meta.get('summary') or '')}",
         f"skills_to_load: {json.dumps(meta.get('skills_to_load') or [])}",
-        f"skills_to_skip: {json.dumps(meta.get('skills_to_skip') or [])}",
         f"key_files: {json.dumps(meta.get('key_files') or [])}",
         "---",
         "",
@@ -259,7 +234,6 @@ def format_auto_load_pointer(record: dict[str, Any]) -> str:
     status = str(record.get("status") or "in_progress")
     summary = str(record.get("summary") or "").strip()
     load_skills = record.get("skills_to_load") or []
-    skip_skills = record.get("skills_to_skip") or []
     key_files = record.get("key_files") or []
     board = str(record.get("board") or "").strip()
     active_card = str(record.get("active_card_id") or "").strip()
@@ -281,11 +255,9 @@ def format_auto_load_pointer(record: dict[str, Any]) -> str:
         "",
         "## Mandatory Startup Actions (Do These First)",
         f'1. Call `read_file("{hpath}")` immediately to load the full distilled project context before responding.',
-        "2. Load ONLY the skills needed for this stage via `skill_view(...)`: "
+        "2. Load the active stage skill(s) via `skill_view(...)`: "
         + (", ".join(f"`{s}`" for s in load_skills) if load_skills else "_none required_"),
-        "3. Do NOT load finished/unused skills: "
-        + (", ".join(f"`{s}`" for s in skip_skills) if skip_skills else "_none_"),
-        "4. If **Mnemosyne** is installed, recall relevant durable project decisions/conventions when helpful.",
+        "3. If **Mnemosyne** is installed, recall relevant durable project decisions/conventions when helpful.",
         "</SUPERPOWERS_SESSION_HANDOFF>",
     ])
     return "\n".join(lines)
@@ -328,11 +300,10 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
             close_session = True if args.get("close_session") is None else bool(args.get("close_session"))
             sid = str(args.get("session_id") or "").strip() or _hermes.get_current_session_id()
 
-            load_skills, skip_skills = resolve_stage_skills(
+            load_skills = resolve_stage_skills(
                 stage,
                 status,
                 skills_to_load=args.get("skills_to_load"),
-                skills_to_skip=args.get("skills_to_skip"),
             )
             hpath, created_at = _next_handoff_path(hdir)
             meta: dict[str, Any] = {
@@ -345,23 +316,25 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "active_card_id": active_card_id,
                 "summary": summary,
                 "skills_to_load": load_skills,
-                "skills_to_skip": skip_skills,
                 "key_files": key_files,
                 "handoff_path": str(hpath),
             }
             hpath.write_text(_render_handoff_markdown(meta, content), encoding="utf-8")
             state.set_pending_handoff(proj, meta)
 
-            session_closed = False
-            if close_session and sid:
-                state.mark_session_closed(
-                    sid,
-                    handoff_path=str(hpath),
-                    project_dir=str(proj),
-                    stage=stage,
-                    status=status,
-                )
-                session_closed = True
+            session_lock = "unlocked"
+            if close_session:
+                if sid:
+                    state.mark_session_closed(
+                        sid,
+                        handoff_path=str(hpath),
+                        project_dir=str(proj),
+                        stage=stage,
+                        status=status,
+                    )
+                    session_lock = "locked"
+                else:
+                    session_lock = "locking_on_return"
 
             return json.dumps({
                 "ok": True,
@@ -371,9 +344,8 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "stage": stage,
                 "status": status,
                 "skills_to_load": load_skills,
-                "skills_to_skip": skip_skills,
                 "close_session": close_session,
-                "session_closed": session_closed,
+                "session_lock": session_lock,
                 "project_dir": str(proj),
             })
 
@@ -422,10 +394,7 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
             stage = str(meta.get("stage") or "polishing")
             status = str(meta.get("status") or "in_progress")
             raw_load = meta.get("skills_to_load") if isinstance(meta.get("skills_to_load"), list) else None
-            raw_skip = meta.get("skills_to_skip") if isinstance(meta.get("skills_to_skip"), list) else None
-            load_skills, skip_skills = resolve_stage_skills(
-                stage, status, skills_to_load=raw_load, skills_to_skip=raw_skip
-            )
+            load_skills = resolve_stage_skills(stage, status, skills_to_load=raw_load)
             sid = str(args.get("session_id") or "").strip() or _hermes.get_current_session_id()
             state.consume_pending_handoff(proj, session_id=sid, handoff_path=str(target))
             return json.dumps({
@@ -441,7 +410,6 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "active_card_id": meta.get("active_card_id") or "",
                 "key_files": meta.get("key_files") or [],
                 "skills_to_load": load_skills,
-                "skills_to_skip": skip_skills,
                 "content": body,
             })
 

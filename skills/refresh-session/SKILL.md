@@ -35,15 +35,15 @@ Call `superpowers_session_handoff(action="create", ...)` with thorough, high-sig
 
 The tool automatically:
 - Saves `<project>/.superpowers/handoffs/HANDOFF-YYYY-MM-DD_HHMMSS.md`,
-- Selects stage-appropriate `skills_to_load` and drops completed skills (`skills_to_skip`, e.g. skipping `superpowers:brainstorming` once past brainstorming),
+- Selects only the active stage's `skills_to_load` (new sessions start clean with no prior skills loaded, so finished skills are never carried over while later-stage skills remain free to load when you advance),
 - Marks the handoff pending for auto-load on turn 1 of the next fresh chat session in this project, and
-- **Hard-locks the current `session_id`** so any accidental follow-up message in this window is blocked before inference with a reminder to open a new session.
+- **Hard-locks the current `session_id`** (immediately or via the `post_tool_call` hook when `session_lock` is `locking_on_return`) so any accidental follow-up message in this window is blocked before inference with a reminder to open a new session.
 
 ### Step 4: Brief Closing Confirmation
 Do **not** call any more tools after `superpowers_session_handoff(action="create", ...)`. Reply concisely with:
 - The saved handoff filename (`HANDOFF-YYYY-MM-DD_HHMMSS.md`),
-- Which skills the next session will load (and skip),
-- A clear note: **Start a new chat session to continue** (and switch models first if desired).
+- Which active stage skill(s) (`skills_to_load`) the next session will load,
+- A clear note: **This session is now closed — start a new chat session to continue** (and switch models first if desired). Do not warn that the session is unlocked when `session_lock` is `locked` or `locking_on_return`.
 
 ---
 
@@ -52,4 +52,4 @@ Do **not** call any more tools after `superpowers_session_handoff(action="create
 When the user runs `superpowers:refresh-session resume` or `/refresh-session resume`:
 1. If they did not specify a filename, call `superpowers_session_handoff(action="list")` and display the available timestamped handoff files (newest first, with date/time, `stage`, `status`, and `summary`) and ask which one to load.
 2. Once chosen (or if they passed a filename directly), call `superpowers_session_handoff(action="load", handoff=...)`.
-3. Load **only** the returned `skills_to_load` via `skill_view(...)`, skip `skills_to_skip`, recall relevant conventions from Mnemosyne if installed, and continue from the handoff's **Exact First Step**.
+3. Load the returned `skills_to_load` via `skill_view(...)`, recall relevant conventions from Mnemosyne if installed, and continue from the handoff's **Exact First Step**.

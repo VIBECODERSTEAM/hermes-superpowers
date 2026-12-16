@@ -253,7 +253,7 @@ def make_pre_llm_hook(skills_dir: str):
                     "\n\n<SUPERPOWERS_HANDOFF_RESUME>\n"
                     f"The user explicitly requested resuming handoff `{refresh_arg}`.\n"
                     f'Call `superpowers_session_handoff(action="load", handoff="{refresh_arg}")` now, '
-                    "load ONLY the returned `skills_to_load`, skip `skills_to_skip`, and confirm context is restored.\n"
+                    "load the returned `skills_to_load`, and confirm context is restored.\n"
                     "</SUPERPOWERS_HANDOFF_RESUME>"
                 )
             else:

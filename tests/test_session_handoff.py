@@ -57,7 +57,7 @@ def test_create_handoff_writes_timestamped_file_supports_large_content_and_stage
     assert res["ok"] is True
     assert res["action"] == "create"
     assert res["close_session"] is True
-    assert res["session_closed"] is True
+    assert res["session_lock"] == "locked"
     hpath = Path(res["handoff_path"])
     assert hpath.is_file()
     assert hpath.parent == (project_dir / ".superpowers" / "handoffs").resolve()
@@ -67,8 +67,10 @@ def test_create_handoff_writes_timestamped_file_supports_large_content_and_stage
     assert len(text) > 15_000
     assert "stage: planning" in text
     assert "status: in_progress" in text
+    assert "skills_to_skip" not in text
+    assert "skills_to_skip" not in res
     assert "superpowers:writing-plans" in res["skills_to_load"]
-    assert "superpowers:brainstorming" in res["skills_to_skip"]
+    assert "superpowers:brainstorming" not in res["skills_to_load"]
 
     # Persistent lock + pending handoff must survive reloads
     closed = state.get_closed_session("sess-brainstorm-1")
@@ -159,6 +161,8 @@ def test_post_tool_call_closes_session_when_tool_did_not_receive_session_id(
     )
     res = json.loads(raw)
     assert res["ok"] is True
+    assert res["session_lock"] == "locking_on_return"
+    assert "session_closed" not in res
     assert state.get_closed_session("sess-from-hook") is None
 
     # Simulate Hermes post_tool_call delivering authoritative session_id
@@ -236,8 +240,8 @@ def test_new_session_auto_loads_compact_pointer_under_spill_limit_and_skips_fini
     assert "read_file" in text
     assert "superpowers:systematic-debugging" in text
     assert "superpowers:verification-before-completion" in text
-    assert "superpowers:brainstorming" in text  # listed in skills_to_skip
-    assert "Skip" in text or "Do NOT load" in text
+    assert "skills_to_skip" not in text
+    assert "Do NOT load" not in text
 
     # Pending flag is now consumed, but file remains on disk for explicit resume
     assert state.get_pending_handoff(str(project_dir)) is None
