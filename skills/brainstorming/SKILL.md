@@ -7,27 +7,38 @@ description: "Use before any creative work - creating features, building compone
 
 Find out what your human partner actually wants and why before anything gets built. Brainstorming and planning ALWAYS run interactively in the current Hermes chat session — NEVER ask where brainstorming or planning should live, and NEVER move them to autonomous Kanban worker cards.
 
-## Step 0: Project Inbox, Workspace & Git Preflight, Project Board, and Recon
+## Step 0A: Workspace Initialization (Finish & Confirm BEFORE Reading Specs or Brainstorming)
 
-1. **Project Inbox Check (`<project>/.superpowers/inbox/`) — Run First:**
-   - Ensure `<project>/.superpowers/inbox/` exists (auto-created by `superpowers_brainstorm_card`) and check both `<project>/.superpowers/inbox/` and any files attached directly in this chat.
-   - **If `.zip` archive(s) with starter/existing project code are present:** inspect archive entries first (reject path-traversal entries and ask before overwriting existing files in `<project root>`), then safely extract them to populate the local project directory before the git preflight below.
-   - **If spec documents, notes, screenshots, or reference files are present (in inbox or attached in chat):** read and analyze all of them before asking questions, and record key references in `IDEA.MD`.
-   - **If the inbox was just created / is empty and no files were attached in chat:** show the exact inbox path (`<project>/.superpowers/inbox/`) and ask your human partner whether they want to drop initial docs, mockups, or `.zip` project archives into the inbox (or attach them directly in chat) before starting brainstorming — or proceed immediately in chat.
-2. **Workspace & Git Repository Preflight (Required Before Brainstorming):**
+Complete workspace setup first — do **NOT** deep-read large master plans or audit the full codebase until Step 0A is done:
+
+1. **Project Directory, Board, Protected `[brainstorming]` Card & Inbox:**
+   - Resolve the real `<project root>` (never `~/.hermes` or `$HOME`), create it if missing, and immediately call `superpowers_brainstorm_card(action="start", topic="<short topic>", project_dir="<project root>", summary="<initial understanding>")` (or reuse the card if `using-superpowers` already created it for `<project root>`).
+   - This creates/activates the project's Kanban board, creates `<project root>/.superpowers/inbox/`, and opens the protected `[brainstorming] [human] [local-only]` card (`assignee=None`, `blocked/needs_input`) linked to `<project root>/.superpowers/attachments/IDEA.MD`.
+2. **Project Inbox Intake & `.zip` Extraction (`<project root>/.superpowers/inbox/`):**
+   - Check `<project root>/.superpowers/inbox/`, any files attached in chat, and any existing input paths the user asked to move into the workspace — place/keep them in `<project root>/.superpowers/inbox/`.
+   - **If `.zip` archive(s) with starter/existing project code are present:** inspect archive entries safely first (reject path-traversal entries, strip a single top-level wrapper folder if present, ask before overwriting existing files), then extract them to populate `<project root>`.
+3. **Workspace & Git Repository Preflight:**
    - Superpowers' shared git worktree (`using-git-worktrees`) and Kanban pipeline require a valid git repository with at least one commit.
-   - Run a quick non-destructive check in `<project root>`: confirm it is a git repository (`git rev-parse --is-inside-work-tree`), has an existing `HEAD` commit (`git rev-parse --verify HEAD`), and inspect the active branch, `git status --short`, and configured remotes (`git remote -v`).
-   - **If already a git repo linked to the expected remote:** note the branch and remote in one line and proceed immediately.
-   - **If git is not initialized, has no initial commit, or is missing/mismatched from the user's remote repository:** pause and set it up with your human partner's confirmation first (e.g., initialize repo, attach `origin <url>`, verify `.gitignore` including whether to ignore `.superpowers/`, create baseline commit from any extracted inbox project files). **Never** push, force-push, or overwrite remote history without explicit approval.
-3. **Ensure Project Board & Protected Brainstorming Card exist:**
-   - Check/ensure the Kanban dashboard has a board for this project (auto-created with the project name if missing) and whether an active `[brainstorming]` card already exists.
-   - If `using-superpowers` already created or reused the Brainstorming card in this session, reuse its `task_id`, `board`, `idea_path`, and `inbox_path`.
-   - Otherwise call `superpowers_brainstorm_card(action="start", topic="<short topic>", project_dir="<project root>", summary="<initial understanding>")` — it automatically creates `<project>/.superpowers/inbox/`, ensures the project board exists, and reuses or creates the protected `[brainstorming] [human] [local-only]` card (`assignee=None`, `blocked/needs_input`) linked to `<project>/.superpowers/attachments/IDEA.MD`.
-4. **Recall Durable Context from Mnemosyne (if available):**
+   - Check `git rev-parse --is-inside-work-tree`, `git rev-parse --verify HEAD`, active branch, `git status --short`, and `git remote -v`.
+   - If git is not initialized or has no baseline commit, initialize the repository, add `.superpowers/` to `.gitignore`, link `origin <remote_url>` if provided, and create an initial baseline commit from the project files.
+   - **Never** push, force-push, or overwrite remote history without explicit user approval.
+4. **Initialization Check-In Gate (STOP Here When Setup Work Ran):**
+   - If Step 0A initialized a new workspace/board, extracted a `.zip`, initialized git / linked a remote (or an empty remote awaits an initial push), OR created an empty inbox with no files attached yet:
+     **STOP before reading large specs or auditing code** and send a concise **Step 0 Initialization Summary** showing:
+     - Project root, Kanban board slug, and `[brainstorming]` card ID
+     - Inbox path and files present (or ask if the user wants to drop files/zips into `.superpowers/inbox/` or attach them in chat first)
+     - Git branch, baseline commit hash, and `origin` remote — explicitly asking whether to push the baseline commit to `origin` (if unpushed) and proceed into reading the files & codebase audit.
+   - Wait for the user's confirmation before continuing to Step 0B.
+   - *(If the repo, git remote, and board were already set up and no inbox/zip initialization was needed, note the branch & remote in one line and continue straight to Step 0B.)*
+
+## Step 0B: Mnemosyne Recall & Codebase / Spec Recon
+
+Run after Step 0A is confirmed:
+1. **Recall Durable Context from Mnemosyne (if available):**
    - Query Mnemosyne for existing project conventions, architectural rulings, and past lessons relevant to this topic before asking questions.
-5. **Codebase Recon (Interactive Chat):**
-   - Inspect existing files, git history, and any existing test suite first. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
-   - On existing/brownfield codebases, compare what is already built against the user's brief/inbox files and note what to keep, fix, delete & recode cleanly, or build fresh.
+2. **Read Inbox Docs & Run Codebase Recon (Interactive Chat):**
+   - Now read the spec/master-plan files in `.superpowers/inbox/` (or chat attachments) and inspect existing source files, git history, and any existing test suite. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
+   - On existing/brownfield codebases, compare what is already built against the master plan/brief and present a clear **Keep / Fix / Delete & Recode / Missing** audit before moving into brainstorming Q&A.
 
 ## Step 1: Iterative Q&A and Continuous `IDEA.MD` Maintenance
 

@@ -114,6 +114,7 @@ def test_real_skills_tree_builds_bootstraps_under_hermes_spill_limit():
         assert len(text) < bootstrap.MAX_BOOTSTRAP_CHARS, f"{role} bootstrap too large ({len(text)} chars)"
     bs_skill = (ROOT / "skills" / "brainstorming" / "SKILL.md").read_text(encoding="utf-8")
     assert "Workspace & Git Repository Preflight" in bs_skill
+    assert "Initialization Check-In Gate" in bs_skill
     assert "git remote -v" in bs_skill
     assert ".superpowers/inbox" in bs_skill
     assert ".zip" in bs_skill.lower()
