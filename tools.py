@@ -37,6 +37,22 @@ def inbox_dir(project_dir: Path | str) -> Path:
     return (Path(project_dir).expanduser().resolve() / INBOX_REL_DIR).resolve()
 
 
+def is_hermes_internal_dir(path: Path | str) -> bool:
+    """Return True if ``path`` points to or inside a Hermes home/config directory (never a project repo)."""
+    resolved = Path(path).expanduser().resolve()
+    if any(part.lower() == ".hermes" for part in resolved.parts):
+        return True
+    hermes_home = os.environ.get("HERMES_HOME", "").strip()
+    if hermes_home:
+        try:
+            hh = Path(hermes_home).expanduser().resolve()
+            if resolved == hh or hh in resolved.parents:
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def list_inbox_files(inbox_path: Path) -> list[str]:
     """Return sorted relative file paths currently inside ``inbox_path`` (ignoring dotfiles)."""
     if not inbox_path.is_dir():
@@ -269,6 +285,11 @@ def start_brainstorm_card(
     clean_topic = (topic or "").strip() or "New Superpowers Session"
     routes = config.read_calling_mom_routes()
     proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
+    if is_hermes_internal_dir(proj):
+        raise ValueError(
+            f"Refusing to initialize a Superpowers project inside Hermes home directory `{proj}`. "
+            "Pass the actual project repository path as `project_dir`."
+        )
     att_dir = attachments_dir(proj)
     inbox_path = inbox_dir(proj)
     inbox_path.mkdir(parents=True, exist_ok=True)

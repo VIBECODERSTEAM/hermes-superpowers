@@ -30,6 +30,24 @@ _USING_SUPERPOWERS_CMD_RE = re.compile(
 _USING_SUPERPOWERS_HEADER_RE = re.compile(
     r"(?is)<skill[^>]*name=['\"](?:superpowers:)?using-superpowers['\"][^>]*>"
 )
+_EXPLICIT_PATH_HINT_RE = re.compile(
+    r"(?i)(?:project[_\s-]+(?:dir(?:ectory)?|path|root|folder)|(?<![A-Za-z0-9_])(?:~?/(?:home|Users|srv|opt|var|mnt|workspace|projects)/|[A-Za-z]:\\))"
+)
+
+
+def _can_autostart_in_cwd(cwd: Path, user_message: str | None) -> bool:
+    """Return True only when ``cwd`` is a real project directory and the prompt doesn't name another path."""
+    resolved = cwd.expanduser().resolve()
+    if tools.is_hermes_internal_dir(resolved):
+        return False
+    try:
+        if resolved == Path.home().resolve():
+            return False
+    except Exception:
+        pass
+    if _EXPLICIT_PATH_HINT_RE.search(user_message or ""):
+        return False
+    return True
 
 
 def strip_frontmatter(content: str) -> str:
@@ -254,42 +272,57 @@ def make_pre_llm_hook(skills_dir: str):
                 "</SUPERPOWERS_REFRESH_SESSION>"
             )
         elif topic and sid_key not in started_sessions and _hermes.has_kanban_db():
-            try:
-                res = tools.start_brainstorm_card(topic=topic)
-                if res.get("ok"):
-                    started_sessions.add(sid_key)
-                    board_verb = "Created" if res.get("board_created") else "Using existing"
-                    card_verb = "Reusing active" if res.get("reused") else "Created"
-                    inbox_path = res.get("inbox_path") or ""
-                    inbox_files = res.get("inbox_files") or []
-                    if inbox_files:
-                        inbox_note = (
-                            f"Project inbox `{inbox_path}` contains files: {', '.join(f'`{f}`' for f in inbox_files[:12])}. "
-                            "Analyze them (and safely unzip any project `.zip` archives into the repo after confirming) during Step 0.\n"
+            if _can_autostart_in_cwd(Path.cwd(), user_message):
+                try:
+                    res = tools.start_brainstorm_card(topic=topic)
+                    if res.get("ok"):
+                        started_sessions.add(sid_key)
+                        board_verb = "Created" if res.get("board_created") else "Using existing"
+                        card_verb = "Reusing active" if res.get("reused") else "Created"
+                        inbox_path = res.get("inbox_path") or ""
+                        inbox_files = res.get("inbox_files") or []
+                        if inbox_files:
+                            inbox_note = (
+                                f"Project inbox `{inbox_path}` contains files: {', '.join(f'`{f}`' for f in inbox_files[:12])}. "
+                                "Analyze them (and safely unzip any project `.zip` archives into the repo after confirming) during Step 0.\n"
+                            )
+                        elif inbox_path:
+                            inbox_note = (
+                                f"Project inbox `{inbox_path}` is ready and currently empty — during Step 0, if the user has not "
+                                "attached files yet, ask whether they want to drop files/zips into the inbox or attach them in chat before starting.\n"
+                            )
+                        else:
+                            inbox_note = ""
+                        addon = (
+                            "\n\n<SUPERPOWERS_BRAINSTORM_SESSION>\n"
+                            f"{board_verb} project board `{res['board']}`. "
+                            f"{card_verb} protected Brainstorming milestone card `{res['task_id']}` "
+                            f"(`{res['title']}`) linked to `{res['idea_path']}`.\n"
+                            f"{inbox_note}"
+                            "Interactive stages (brainstorming, design, planning) ALWAYS happen here in chat — "
+                            "NEVER ask where design or planning should live.\n"
+                            'Load `skill_view("superpowers:brainstorming")` immediately, run Step 0 (Inbox + Git Preflight), '
+                            "keep `IDEA.MD` updated on every Q&A turn, and when brainstorming is approved call "
+                            "`superpowers_brainstorm_card(action='complete', task_id=...)` to mark "
+                            "Brainstorming `done` and open the `[planning]` milestone card (with `DESIGN.MD` and `PLAN.MD`).\n"
+                            "</SUPERPOWERS_BRAINSTORM_SESSION>"
                         )
-                    elif inbox_path:
-                        inbox_note = (
-                            f"Project inbox `{inbox_path}` is ready and currently empty — during Step 0, if the user has not "
-                            "attached files yet, ask whether they want to drop files/zips into the inbox or attach them in chat before starting.\n"
-                        )
-                    else:
-                        inbox_note = ""
-                    addon = (
-                        "\n\n<SUPERPOWERS_BRAINSTORM_SESSION>\n"
-                        f"{board_verb} project board `{res['board']}`. "
-                        f"{card_verb} protected Brainstorming milestone card `{res['task_id']}` "
-                        f"(`{res['title']}`) linked to `{res['idea_path']}`.\n"
-                        f"{inbox_note}"
-                        "Interactive stages (brainstorming, design, planning) ALWAYS happen here in chat — "
-                        "NEVER ask where design or planning should live.\n"
-                        'Load `skill_view("superpowers:brainstorming")` immediately, run Step 0 (Inbox + Git Preflight), '
-                        "keep `IDEA.MD` updated on every Q&A turn, and when brainstorming is approved call "
-                        "`superpowers_brainstorm_card(action='complete', task_id=...)` to mark "
-                        "Brainstorming `done` and open the `[planning]` milestone card (with `DESIGN.MD` and `PLAN.MD`).\n"
-                        "</SUPERPOWERS_BRAINSTORM_SESSION>"
-                    )
-            except Exception as exc:
-                logger.warning("superpowers: failed to auto-create brainstorming card: %s", exc)
+                except Exception as exc:
+                    logger.warning("superpowers: failed to auto-create brainstorming card: %s", exc)
+            else:
+                started_sessions.add(sid_key)
+                addon = (
+                    "\n\n<SUPERPOWERS_BRAINSTORM_SESSION>\n"
+                    "Interactive stages (brainstorming, design, planning) ALWAYS happen here in chat — "
+                    "NEVER ask where design or planning should live.\n"
+                    'Load `skill_view("superpowers:brainstorming")` immediately and run Step 0:\n'
+                    "1. Resolve the real project directory from the user's message (or ask if not given — NEVER use `~/.hermes` or `$HOME`).\n"
+                    '2. Call `superpowers_brainstorm_card(action="start", topic=..., project_dir="<real project_dir>")` '
+                    "to create/reuse the project Kanban board, `<project_dir>/.superpowers/inbox/`, and the protected "
+                    "`[brainstorming]` card linked to `<project_dir>/.superpowers/attachments/IDEA.MD`.\n"
+                    "3. Complete Inbox check (move/analyze ready files and safely unzip any project `.zip` archive) + Git preflight before brainstorming questions.\n"
+                    "</SUPERPOWERS_BRAINSTORM_SESSION>"
+                )
         elif is_first_turn and not topic:
             try:
                 cwd_str = str(Path.cwd().resolve())

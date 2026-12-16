@@ -133,6 +133,52 @@ def test_namespaced_using_superpowers_without_leading_slash_triggers_brainstorm_
     assert "[brainstorming]" in cards[0].title
 
 
+def test_desktop_cwd_inside_hermes_home_or_explicit_project_path_does_not_autocreate_wrong_board(
+    tmp_path, fake_hermes_env, monkeypatch
+):
+    import bootstrap
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    skills_dir = _stage_minimal_skills(tmp_path)
+    hook = bootstrap.make_pre_llm_hook(str(skills_dir))
+
+    # Case A: Hermes Desktop gateway running with cwd = ~/.hermes
+    hermes_cwd = tmp_path / ".hermes"
+    hermes_cwd.mkdir()
+    monkeypatch.chdir(hermes_cwd)
+
+    res_a = hook(
+        session_id="desktop-1",
+        user_message="superpowers:using-superpowers Let's continue an existing project",
+        is_first_turn=True,
+        platform="desktop",
+    )
+    assert res_a is not None
+    assert "SUPERPOWERS_BRAINSTORM_SESSION" in res_a["context"]
+    assert "superpowers_brainstorm_card" in res_a["context"]
+    assert not (hermes_cwd / ".superpowers").exists()
+    conn = fake_hermes_env.db.connection("default")
+    assert fake_hermes_env.db.list_tasks(conn) == []
+
+    # Case B: Prompt explicitly specifies a different Project directory than cwd
+    other_cwd = tmp_path / "some_other_dir"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+    res_b = hook(
+        session_id="desktop-2",
+        user_message=(
+            "superpowers:using-superpowers Continue existing project\n"
+            "- Project directory: `/home/slav2/projects/mafiaonline_factory`\n"
+        ),
+        is_first_turn=True,
+        platform="desktop",
+    )
+    assert res_b is not None
+    assert "SUPERPOWERS_BRAINSTORM_SESSION" in res_b["context"]
+    assert not (other_cwd / ".superpowers").exists()
+    assert fake_hermes_env.db.list_tasks(conn) == []
+
+
 def test_register_wires_skills_tools_hooks_and_does_not_shadow_using_superpowers(
     tmp_path, fake_hermes_env, mock_ctx, monkeypatch
 ):

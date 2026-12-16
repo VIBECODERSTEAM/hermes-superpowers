@@ -316,6 +316,18 @@ def _normalize_slug(text: str) -> str:
     return slug[:48] or "project"
 
 
+def set_current_board(slug: str) -> bool:
+    """Switch Hermes Kanban's active board to ``slug`` when supported."""
+    if not has_kanban_db() or not slug or not hasattr(kb, "set_current_board"):
+        return False
+    try:
+        kb.set_current_board(str(slug))
+        return True
+    except Exception as exc:
+        logger.debug("superpowers: could not switch active board to %r: %s", slug, exc)
+        return False
+
+
 def ensure_project_board(
     project_dir: str | Path | None = None,
     *,
@@ -339,6 +351,7 @@ def ensure_project_board(
             return (req, False)
         try:
             create_board(req, name=req, default_workdir=str(proj))
+            set_current_board(req)
             return (req, True)
         except Exception as exc:
             logger.warning("superpowers: could not create explicit board %r: %s", req, exc)
@@ -381,6 +394,7 @@ def ensure_project_board(
             description=f"Superpowers project board for {proj.name or proj_slug}",
             default_workdir=str(proj),
         )
+        set_current_board(proj_slug)
         return (proj_slug, True)
     except Exception as exc:
         logger.warning("superpowers: could not auto-create project board %r: %s", proj_slug, exc)

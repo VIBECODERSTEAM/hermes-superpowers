@@ -265,3 +265,50 @@ def test_start_reports_existing_files_dropped_in_project_inbox(fake_hermes_env, 
     assert res["ok"] is True
     assert res["inbox_path"] == str(inbox.resolve())
     assert res["inbox_files"] == ["brief.md", "starter.zip"]
+
+
+def test_start_refuses_hermes_internal_directory_as_project_dir(fake_hermes_env, tmp_path, monkeypatch):
+    import tools
+
+    hermes_dir = tmp_path / ".hermes"
+    prof_dir = hermes_dir / "profiles" / "mafiaonline_factory"
+    prof_dir.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(prof_dir))
+
+    for bad_dir in (hermes_dir, prof_dir):
+        res = json.loads(
+            tools.handle_brainstorm_card(
+                {"action": "start", "topic": "Accidental", "project_dir": str(bad_dir)}
+            )
+        )
+        assert res["ok"] is False
+        assert "hermes" in res["error"].lower()
+        assert not (bad_dir / ".superpowers").exists()
+
+    conn = fake_hermes_env.db.connection("default")
+    assert fake_hermes_env.db.list_tasks(conn) == []
+
+
+def test_ensure_project_board_activates_newly_created_board(fake_hermes_env, tmp_path, monkeypatch):
+    import _hermes
+
+    proj = tmp_path / "mafiaonline_factory"
+    proj.mkdir()
+    boards: list[dict] = [{"slug": "default", "name": "Default", "default_workdir": None}]
+    switched: list[str] = []
+
+    monkeypatch.setattr(_hermes, "list_boards", lambda include_archived=False: list(boards))
+    monkeypatch.setattr(
+        _hermes,
+        "create_board",
+        lambda slug, *, name=None, description="", default_workdir=None: boards.append(
+            {"slug": slug, "name": name or slug, "default_workdir": default_workdir}
+        )
+        or {"slug": slug},
+    )
+    monkeypatch.setattr(_hermes, "set_current_board", lambda slug: switched.append(slug) or True)
+
+    slug, created = _hermes.ensure_project_board(proj)
+    assert created is True
+    assert slug == "mafiaonline-factory"
+    assert switched == ["mafiaonline-factory"]
