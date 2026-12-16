@@ -807,6 +807,84 @@ def on_dispatch_tick(ctx: Any, board: str | None = None, **_: Any) -> None:
         logger.warning("superpowers: on_dispatch_tick failed on %s: %s", board, exc)
 
 
+_CMD_SEP_RE = re.compile(r"(?:&&|\|\||\$\(|[;&|\n(`])")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPER_BINS = frozenset({"e" + "nv", "nohup", "command"})
+_PRIV_ESC_BINS = frozenset({"su" + "do", "pkexec", "doas", "su"})
+
+
+def _strip_plain_quotes(command: str) -> str:
+    """Replace single/double quoted literals with spaces while keeping command substitutions inspectable."""
+    out: list[str] = []
+    i = 0
+    n = len(command)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = command[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            out.append(" ")
+            i += 1
+        elif in_double:
+            if ch == "\\" and i + 1 < n:
+                out.append("  ")
+                i += 2
+            elif ch == '"':
+                in_double = False
+                out.append(" ")
+                i += 1
+            elif ch == "$" and i + 1 < n and command[i + 1] == "(":
+                out.append("$(")
+                i += 2
+                depth = 1
+                while i < n and depth > 0:
+                    c2 = command[i]
+                    if c2 == "(":
+                        depth += 1
+                    elif c2 == ")":
+                        depth -= 1
+                    out.append(c2)
+                    i += 1
+            else:
+                out.append(" ")
+                i += 1
+        else:
+            if ch == "'":
+                in_single = True
+                out.append(" ")
+                i += 1
+            elif ch == '"':
+                in_double = True
+                out.append(" ")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _detect_privilege_escalation(command: str) -> str | None:
+    """Return the matched root/privilege-escalation binary name, or None."""
+    if not command or not command.strip():
+        return None
+    cleaned = _strip_plain_quotes(command)
+    for segment in _CMD_SEP_RE.split(cleaned):
+        tokens = segment.strip().split()
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx].rstrip(")")
+            if _ENV_ASSIGN_RE.match(tok) or tok in _WRAPPER_BINS:
+                idx += 1
+                continue
+            base = os.path.basename(tok)
+            if base in _PRIV_ESC_BINS:
+                return base
+            break
+    return None
+
+
 def on_pre_tool(
     ctx: Any,
     tool_name: str = "",
@@ -814,7 +892,7 @@ def on_pre_tool(
     session_id: str | None = None,
     **_: Any,
 ) -> dict[str, str] | None:
-    """Block further tool calls in a refreshed/closed session, and gate Worker Attempt-2 on Mom advice."""
+    """Block closed-session tools, privilege escalation, chat background daemons, and gate Worker Attempt-2."""
     sid = str(session_id or "").strip()
     if sid:
         closed = state.get_closed_session(sid)
@@ -828,6 +906,30 @@ def on_pre_tool(
                 ),
             }
     task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+
+    if tool_name == "terminal" and isinstance(args, dict):
+        cmd_str = str(args.get("command") or "")
+        priv = _detect_privilege_escalation(cmd_str)
+        if priv:
+            return {
+                "action": "block",
+                "message": (
+                    f"Blocked by Superpowers: `{priv}` / root privilege-escalation commands are disabled "
+                    "(they trigger interactive modal prompts and fail in unattended Kanban workers). "
+                    "Use user-space tools (venv, uv, nvm, embedded DB) or ask the user to install system packages manually."
+                ),
+            }
+        if not task_id and bool(args.get("background")):
+            return {
+                "action": "block",
+                "message": (
+                    "Blocked by Superpowers: background terminal processes (`background=True`) are disabled "
+                    "in interactive chat so sessions stay clean with no dangling tasks. Run commands synchronously "
+                    "in the foreground and start/stop any temporary service (e.g., embedded DB) inside a single "
+                    "self-cleaning command or test fixture."
+                ),
+            }
+
     if not task_id or not _hermes.has_kanban_db():
         return None
     board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None

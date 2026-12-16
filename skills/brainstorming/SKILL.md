@@ -38,6 +38,7 @@ Run after Step 0A is confirmed:
    - Query Mnemosyne for existing project conventions, architectural rulings, and past lessons relevant to this topic before asking questions.
 2. **Read Inbox Docs & Run Codebase Recon (Interactive Chat):**
    - Now read the spec/master-plan files in `.superpowers/inbox/` (or chat attachments) and inspect existing source files, git history, and any existing test suite. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
+   - **No Root Elevation & No Dangling Background Processes:** Never run root/superuser elevation commands (they trigger modal prompts). Run tests/builds synchronously in the foreground — if a test needs an ephemeral DB or local service (such as embedded Postgres), start and stop it cleanly inside the single command/script (`try ... finally`) so zero background tasks remain after the turn finishes.
    - On existing/brownfield codebases, compare what is already built against the master plan/brief and present a clear **Keep / Fix / Delete & Recode / Missing** audit before moving into brainstorming Q&A.
 
 ## Step 1: Iterative Q&A and Continuous `IDEA.MD` Maintenance

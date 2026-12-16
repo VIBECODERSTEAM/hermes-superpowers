@@ -125,6 +125,7 @@ def _build_chat_bootstrap(skills_dir: str) -> str:
         "- **Fresh-Session Handoffs (`superpowers:refresh-session`):** When moving from Brainstorming to Planning in a fresh session (or refreshing a long polishing chat), load `skill_view(\"superpowers:refresh-session\")` to store durable decisions in Mnemosyne and write a timestamped `.superpowers/handoffs/HANDOFF-*.md` via `superpowers_session_handoff`.",
         "- **Kanban Plan Factory:** After plan approval, create ONE shared git worktree (`superpowers:using-git-worktrees`) and publish strictly sequential cards via `superpowers_publish_plan` (`superpowers:kanban-driven-development`), which also marks the `[planning]` milestone card `done`.",
         "- **Mnemosyne (Continuous, High-Signal Only):** Recall relevant architectural decisions, conventions, and past lessons whenever helpful; store ONLY durable knowledge (never routine task progress or execution chatter).",
+        "- **No Privilege Escalation & Clean Foreground Commands:** Never run root/superuser elevation commands (use user-space tools or ask the human). Never start `background=True` terminal daemons in chat; run checks in the foreground and start/stop any temporary service (e.g. embedded DB) inside one self-cleaning command so no orphan background tasks remain.",
         "- **Human Branch Finishing Gate:** Never auto-merge, auto-push, auto-PR, or delete the worktree; wait for the human to choose via `superpowers:finishing-a-development-branch` after Final Whole-Branch Review passes.",
     ]
     if tool_mapping:
@@ -147,6 +148,7 @@ def _build_implementer_bootstrap(skills_dir: str) -> str:
         '3. **Strict TDD & Debugging:** Follow `skill_view("superpowers:test-driven-development")` (RED -> watch fail -> minimal GREEN -> watch pass) and `skill_view("superpowers:systematic-debugging")` on failures.',
         '4. **Verification & Review Handoff:** Commit cleanly inside your assigned shared worktree (`HERMES_KANBAN_WORKSPACE`), verify all tests pass (`skill_view("superpowers:verification-before-completion")`), and call `kanban_complete` with commit hashes + test output. `calling-mom` will run `verify:` and hand off `[review]` cards to the independent reviewer.',
         "5. **Calling Mom Cooperation:** Respect pre-flight `HOLD`, `verify:` failures, and Mom's advice. If stuck on a high-stakes design/review wall (especially after Mom escalation), use `second_opinion` or `kanban_block(kind='needs_input')` for human input.",
+        "6. **No Privilege Escalation / Clean Teardown:** Never run root/superuser elevation commands (use user-space tools/fixtures), and never leave orphan background processes running.",
         f"Skills directory: `{skills_dir}`",
         "</EXTREMELY_IMPORTANT>",
     ])
@@ -169,6 +171,7 @@ def _build_reviewer_bootstrap(skills_dir: str) -> str:
         "4. **Verdict (Single Card Only):**",
         "   - **Approved:** Call `kanban_complete` with a concise verification summary.",
         "   - **Changes Required:** Call `kanban_request_changes` with exact `file:line` Critical/Important findings and concrete required fixes so the implementer (and Mom escalation ladder if needed) can fix them on this same card.",
+        "5. **No Privilege Escalation / Clean Foreground Checks:** Never run root/superuser elevation commands, and run all verification commands cleanly in the foreground.",
         f"Skills directory: `{skills_dir}`",
         "</EXTREMELY_IMPORTANT>",
     ])
