@@ -765,7 +765,13 @@ def _cmd_log(args: Any | None = None) -> int:
         print(f"Log card ID   : {res['log_card_id']} (blocked [execution-log] card on board '{board or 'default'}')")
     if res.get("events_synced"):
         print(f"Synced events : {res['events_synced']}")
-    print("")
+    tok_rows = res.get("token_usage")
+    if tok_rows:
+        print("")
+        for line in activity._format_token_usage_markdown(tok_rows):
+            print(line)
+    else:
+        print("")
     if log_path.is_file():
         lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
         for line in lines[-tail_n:]:

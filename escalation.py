@@ -274,11 +274,12 @@ def process_card_escalation(
 
     # Stage 3: Card already running on Mom and failed review again
     if mom_model and task.model_override == mom_model and info["mom_rejections"] >= 1:
+        max_mom_fails = int(sp_cfg["mom_failures_after_advice_before_human"])
         advisor_possible = _board_advisor_active(routes, board)
-        if advisor_possible and not info["has_post_mom_advisory"]:
+        if max_mom_fails > 1 and advisor_possible and not info["has_post_mom_advisory"]:
             # Do NOT prematurely auto-block! Let Mom invoke calling-mom's native second_opinion / Olymp gate first.
             return {"action": "awaiting_native_advisory", "mom_rejections": info["mom_rejections"]}
-        if info["mom_rejections"] >= sp_cfg["mom_failures_after_advice_before_human"]:
+        if info["mom_rejections"] >= max_mom_fails:
             if task.status != "blocked":
                 _hermes.block_card(
                     conn,

@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ _CM_ADVISOR_RE = re.compile(
     r"^\[([a-z_]+/[a-z_]+)\]\s+run\s+\d+\s*[·\-]\s*([^\s(]+)(?:\s*\(([^)]+)\))?\s*:\s*(.*)",
     re.I | re.S,
 )
+_CM_TOKENS_RE = re.compile(r"(\d[\d,]*)\s+in\s*/\s*(\d[\d,]*)\s+out", re.I)
 _SP_ADVICE_MODEL_RE = re.compile(r"\(([^/(),\s]+/[^(),\s]+)")
 
 
@@ -331,12 +333,249 @@ def _find_or_create_log_card(conn: Any, *, board: str | None, body: str) -> str:
     )
 
 
+def _read_session_tokens_map(db_to_sids: dict[str, set[str]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read token counters from Hermes profile ``state.db`` files in read-only mode (best-effort)."""
+    results: dict[tuple[str, str], dict[str, Any]] = {}
+    for db_str, sids in db_to_sids.items():
+        if not db_str or not sids:
+            continue
+        db_path = Path(db_str)
+        if not db_path.is_file():
+            continue
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        conn_ro = None
+        try:
+            conn_ro = sqlite3.connect(uri, uri=True, timeout=2.0)
+            conn_ro.row_factory = sqlite3.Row
+            cols = {
+                str(r["name"])
+                for r in conn_ro.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "id" not in cols or "input_tokens" not in cols or "output_tokens" not in cols:
+                continue
+            want_cols = [
+                c
+                for c in (
+                    "id",
+                    "model",
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_tokens",
+                    "cache_write_tokens",
+                    "reasoning_tokens",
+                )
+                if c in cols
+            ]
+            sid_list = sorted(sids)
+            placeholders = ",".join("?" for _ in sid_list)
+            rows = conn_ro.execute(
+                f"SELECT {', '.join(want_cols)} FROM sessions WHERE id IN ({placeholders})",
+                tuple(sid_list),
+            ).fetchall()
+            for r in rows:
+                results[(db_str, str(r["id"]))] = {
+                    "model": str(r["model"] or "") if "model" in want_cols else "",
+                    "in": int(r["input_tokens"] or 0),
+                    "out": int(r["output_tokens"] or 0),
+                    "cache_read": int(r["cache_read_tokens"] or 0) if "cache_read_tokens" in want_cols else 0,
+                    "reasoning": int(r["reasoning_tokens"] or 0) if "reasoning_tokens" in want_cols else 0,
+                }
+        except Exception:
+            continue
+        finally:
+            if conn_ro is not None:
+                try:
+                    conn_ro.close()
+                except Exception:
+                    pass
+    return results
+
+
+def collect_board_token_usage(
+    conn: Any,
+    tasks: list[Any],
+    *,
+    reviewer_profile: str = "reviewer",
+) -> list[dict[str, Any]]:
+    """Aggregate real token usage across all execution cards by role/escalation bucket (zero LLM)."""
+    bucket_order = [
+        "Worker (default)",
+        "Reviewer",
+        "Superpowers Takeover",
+        "Calling Mom Takeover",
+        "Calling Mom Advice",
+        "Olymp Advice",
+    ]
+    buckets: dict[str, dict[str, Any]] = {
+        name: {"bucket": name, "count": 0, "models": set(), "in": 0, "out": 0, "cache_read": 0, "reasoning": 0}
+        for name in bucket_order
+    }
+
+    rev_prof_l = (reviewer_profile or "reviewer").strip().lower()
+    run_entries: list[tuple[str, str, str, str]] = []
+    seen_sessions: set[tuple[str, str]] = set()
+    db_to_sids: dict[str, set[str]] = {}
+
+    for t in tasks:
+        if _is_log_card(t):
+            continue
+        title_l = (getattr(t, "title", "") or "").lower()
+        if "[brainstorming]" in title_l or "[planning]" in title_l or "[decision]" in title_l:
+            continue
+
+        try:
+            events = _hermes.list_events(conn, t.id)
+            comments = _hermes.list_comments(conn, t.id)
+        except Exception:
+            continue
+
+        sp_esc_times = [
+            int(getattr(c, "created_at", 0) or 0)
+            for c in comments
+            if "[superpowers/review-escalation:" in (getattr(c, "body", "") or "")
+        ]
+        cm_esc_times = [
+            int(getattr(c, "created_at", 0) or 0)
+            for c in comments
+            if (getattr(c, "author", "") or "").strip().lower() == "escalation"
+            or (
+                "[superpowers/" not in (getattr(c, "body", "") or "")
+                and "escalated to " in (getattr(c, "body", "") or "").lower()
+            )
+        ]
+
+        for c in comments:
+            body = (getattr(c, "body", "") or "").strip()
+            m_adv = _CM_ADVISOR_RE.match(body)
+            if not m_adv:
+                continue
+            m_tok = _CM_TOKENS_RE.search(m_adv.group(4) or "")
+            if not m_tok:
+                continue
+            in_tok = int(m_tok.group(1).replace(",", ""))
+            out_tok = int(m_tok.group(2).replace(",", ""))
+            prov_tag = (m_adv.group(3) or "").lower()
+            bname = "Olymp Advice" if "olymp" in prov_tag else "Calling Mom Advice"
+            b = buckets[bname]
+            b["count"] += 1
+            b["in"] += in_tok
+            b["out"] += out_tok
+            mod_name = (m_adv.group(2) or "").strip()
+            if mod_name:
+                b["models"].add(mod_name)
+
+        active_override = ""
+        override_source = ""
+        last_claim_is_review = False
+
+        for ev in events:
+            kind = getattr(ev, "kind", "")
+            payload = getattr(ev, "payload", None) or {}
+            ev_ts = int(getattr(ev, "created_at", 0) or 0)
+
+            if kind == "model_override_set":
+                mod = str(payload.get("model") or "").strip()
+                active_override = mod
+                if not mod:
+                    override_source = ""
+                else:
+                    if any(abs(ts - ev_ts) <= 15 for ts in sp_esc_times):
+                        override_source = "superpowers"
+                    elif any(abs(ts - ev_ts) <= 15 for ts in cm_esc_times):
+                        override_source = "calling_mom"
+                    elif sp_esc_times and not cm_esc_times:
+                        override_source = "superpowers"
+                    else:
+                        override_source = "calling_mom"
+            elif kind == "claimed":
+                last_claim_is_review = str(payload.get("source_status") or "").lower() == "review"
+            elif kind == "owner_admitted":
+                db_str = str(payload.get("db") or "").strip()
+                sid = str(payload.get("session_id") or "").strip()
+                if not (db_str and sid):
+                    continue
+                if (db_str, sid) in seen_sessions:
+                    continue
+                seen_sessions.add((db_str, sid))
+
+                db_profile = Path(db_str).parent.name.lower()
+                if last_claim_is_review or (rev_prof_l and db_profile == rev_prof_l):
+                    bname = "Reviewer"
+                elif active_override:
+                    bname = "Superpowers Takeover" if override_source == "superpowers" else "Calling Mom Takeover"
+                else:
+                    bname = "Worker (default)"
+
+                run_entries.append((bname, db_str, sid, active_override))
+                db_to_sids.setdefault(db_str, set()).add(sid)
+
+    sess_map = _read_session_tokens_map(db_to_sids)
+    for bname, db_str, sid, fallback_mod in run_entries:
+        rec = sess_map.get((db_str, sid))
+        if rec is None:
+            continue
+        b = buckets[bname]
+        b["count"] += 1
+        b["in"] += rec["in"]
+        b["out"] += rec["out"]
+        b["cache_read"] += rec["cache_read"]
+        b["reasoning"] += rec["reasoning"]
+        m_lbl = rec["model"] or fallback_mod
+        if m_lbl:
+            b["models"].add(m_lbl)
+
+    rows_out: list[dict[str, Any]] = []
+    for name in bucket_order:
+        b = buckets[name]
+        if name == "Olymp Advice" and b["count"] == 0:
+            continue
+        rows_out.append({
+            "bucket": name,
+            "count": b["count"],
+            "models": sorted(b["models"]),
+            "in": b["in"],
+            "out": b["out"],
+            "cache_read": b["cache_read"],
+            "reasoning": b["reasoning"],
+            "total": b["in"] + b["out"],
+        })
+    return rows_out
+
+
+def _format_token_usage_markdown(rows: list[dict[str, Any]]) -> list[str]:
+    if not rows or not any(r["count"] > 0 for r in rows):
+        return []
+    lines = [
+        "## Token Usage Summary (All Plan Cards)",
+        "| Role / Bucket | Runs / Calls | Models | Input | Output | Cache Read | Total (In+Out) |",
+        "|---|---:|---|---:|---:|---:|---:|",
+    ]
+    tot_c = tot_in = tot_out = tot_cr = tot_all = 0
+    for r in rows:
+        tot_c += r["count"]
+        tot_in += r["in"]
+        tot_out += r["out"]
+        tot_cr += r["cache_read"]
+        tot_all += r["total"]
+        models_str = ", ".join(f"`{m}`" for m in r["models"]) if r["models"] else "—"
+        lines.append(
+            f"| {r['bucket']} | {r['count']} | {models_str} | "
+            f"{r['in']:,} | {r['out']:,} | {r['cache_read']:,} | {r['total']:,} |"
+        )
+    lines.append(
+        f"| **Total** | **{tot_c}** | | **{tot_in:,}** | **{tot_out:,}** | **{tot_cr:,}** | **{tot_all:,}** |"
+    )
+    lines.append("")
+    return lines
+
+
 def _render_log_card_body(
     *,
     project_dir: Path,
     tasks: list[Any],
     events: list[dict[str, Any]],
     focus_task_id: str | None = None,
+    token_rows: list[dict[str, Any]] | None = None,
 ) -> str:
     md_path, _ = _log_paths(project_dir)
     log_link = _file_link(md_path)
@@ -385,6 +624,9 @@ def _render_log_card_body(
         else:
             lines.append("_No logged steps for this card yet._")
         lines.append("")
+
+    if token_rows:
+        lines.extend(_format_token_usage_markdown(token_rows))
 
     lines.append("## Recent Activity Across All Cards")
     recent = list(reversed(events[-15:]))
@@ -518,11 +760,14 @@ def record_event(
             tasks = _hermes.list_tasks(conn)
             _, jsonl_path = _log_paths(resolved_proj)
             events = _read_events(jsonl_path)
+            rev_prof = config.read_calling_mom_routes().get("reviewer_profile") or "reviewer"
+            token_rows = collect_board_token_usage(conn, tasks, reviewer_profile=rev_prof)
             body = _render_log_card_body(
                 project_dir=resolved_proj,
                 tasks=tasks,
                 events=events,
                 focus_task_id=task.id if task is not None else None,
+                token_rows=token_rows,
             )
             log_card_id = _find_or_create_log_card(conn, board=board, body=body)
 
@@ -755,11 +1000,13 @@ def sync_board_log(
                     "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in all_events),
                     encoding="utf-8",
                 )
+        token_rows = collect_board_token_usage(conn, tasks, reviewer_profile=reviewer_prof)
         body = _render_log_card_body(
             project_dir=resolved_proj,
             tasks=tasks,
             events=all_events,
             focus_task_id=latest_tid,
+            token_rows=token_rows,
         )
         log_card_id = _find_or_create_log_card(conn, board=board, body=body)
         return {
@@ -769,6 +1016,7 @@ def sync_board_log(
             "log_path": str(md_path),
             "log_card_id": log_card_id,
             "project_dir": str(resolved_proj),
+            "token_usage": token_rows,
         }
 
 

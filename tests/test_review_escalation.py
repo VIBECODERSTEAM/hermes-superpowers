@@ -625,3 +625,123 @@ def test_blocked_kanban_complete_logs_mid_run_rejection_and_card_body_sorts_chro
     assert "worker_finished [OK -> review]" in body
     assert "Cashin complete at 25aaedb" in body
     assert body.index("worker_started") < body.index("calling_mom_advice (mid-run)")
+
+
+
+def test_mom_fails_before_human_one_pauses_immediately_after_single_takeover_failure(
+    fake_hermes_env, mock_ctx
+):
+    import escalation
+
+    # Even with calling-mom advisor enabled, threshold=1 means strictly ONE takeover attempt -> human pause
+    fake_hermes_env.config["calling_mom"]["advisor"]["enabled"] = True
+    fake_hermes_env.config["superpowers"]["mom_failures_after_advice_before_human"] = 1
+    conn, tid = _create_impl_card(fake_hermes_env)
+    fake_hermes_env.db.request_changes(conn, tid, reason="W1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="W2")
+    res_esc = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res_esc["action"] == "escalated_to_mom"
+
+    # Terra/Mom fails its single allowed review -> must block immediately for human!
+    fake_hermes_env.db.request_changes(conn, tid, reason="Takeover attempt failed review")
+    res = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res["action"] == "blocked_for_human"
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.status == "blocked"
+    assert task.block_kind == "needs_input"
+
+
+def test_execution_log_card_renders_token_usage_summary_by_role(fake_hermes_env, tmp_path):
+    import sqlite3
+    import activity
+
+    project_dir = tmp_path / "tok_proj"
+    worktree_dir = tmp_path / "tok_proj.worktrees" / "v64"
+    project_dir.mkdir()
+    worktree_dir.mkdir(parents=True)
+
+    worker_db = tmp_path / "profiles" / "coder" / "state.db"
+    reviewer_db = tmp_path / "profiles" / "reviewer" / "state.db"
+    for dbp in (worker_db, reviewer_db):
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        sc = sqlite3.connect(str(dbp))
+        sc.execute(
+            "CREATE TABLE sessions ("
+            "id TEXT PRIMARY KEY, model TEXT, input_tokens INTEGER DEFAULT 0, "
+            "output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, "
+            "cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0)"
+        )
+        sc.commit()
+        sc.close()
+
+    sc_w = sqlite3.connect(str(worker_db))
+    sc_w.execute(
+        "INSERT INTO sessions VALUES ('sess-w1', 'deepseek-flash', 100000, 4000, 50000, 0, 0)"
+    )
+    sc_w.execute(
+        "INSERT INTO sessions VALUES ('sess-sp1', 'gpt-6.1-terra', 80000, 3000, 20000, 0, 500)"
+    )
+    sc_w.execute(
+        "INSERT INTO sessions VALUES ('sess-cm1', 'gpt-6.3-astra', 90000, 2500, 30000, 0, 800)"
+    )
+    sc_w.commit()
+    sc_w.close()
+
+    sc_r = sqlite3.connect(str(reviewer_db))
+    sc_r.execute(
+        "INSERT INTO sessions VALUES ('sess-r1', 'gpt-6.3-astra', 150000, 5000, 60000, 0, 1000)"
+    )
+    sc_r.commit()
+    sc_r.close()
+
+    conn, tid = _make_plan_card_for_log(
+        fake_hermes_env,
+        title="[plan:v64] [Task 1/2] 01 Core [review]",
+        project_dir=project_dir,
+        worktree_dir=worktree_dir,
+        status="done",
+    )
+    # 1. Worker default run
+    fake_hermes_env.db._record_event(conn, tid, "claimed", {"run_id": 1})
+    fake_hermes_env.db._record_event(conn, tid, "owner_admitted", {"db": str(worker_db), "session_id": "sess-w1"})
+    # 2. Calling Mom mid-run advice comment
+    fake_hermes_env.db.add_comment(
+        conn,
+        tid,
+        "coder",
+        "[architecture/critical_change] run 1 · gpt-6.3-astra (openai-codex): 2000 in / 150 out\nFix check.",
+    )
+    # 3. Reviewer run
+    fake_hermes_env.db._record_event(conn, tid, "claimed", {"run_id": 2, "source_status": "review"})
+    fake_hermes_env.db._record_event(conn, tid, "owner_admitted", {"db": str(reviewer_db), "session_id": "sess-r1"})
+    fake_hermes_env.db.request_changes(conn, tid, reason="Bug 1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Bug 2")
+    # 4. Superpowers takeover run
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.1-terra", provider="openai-codex")
+    fake_hermes_env.db.add_comment(conn, tid, "superpowers", "[superpowers/review-escalation:rev-1] Escalated to Mom")
+    fake_hermes_env.db._record_event(conn, tid, "claimed", {"run_id": 3})
+    fake_hermes_env.db._record_event(conn, tid, "owner_admitted", {"db": str(worker_db), "session_id": "sess-sp1"})
+
+    # Second card with Calling Mom takeover
+    _, tid2 = _make_plan_card_for_log(
+        fake_hermes_env,
+        title="[plan:v64] [Task 2/2] 02 Crash [review]",
+        project_dir=project_dir,
+        worktree_dir=worktree_dir,
+        status="done",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid2, "gpt-6.3-astra", provider="openai-codex")
+    fake_hermes_env.db.add_comment(conn, tid2, "escalation", "Escalated to gpt-6.3-astra after crashes")
+    fake_hermes_env.db._record_event(conn, tid2, "claimed", {"run_id": 4})
+    fake_hermes_env.db._record_event(conn, tid2, "owner_admitted", {"db": str(worker_db), "session_id": "sess-cm1"})
+
+    out = activity.sync_board_log(board="default", project_dir=str(project_dir))
+    assert out["ok"] is True
+    log_card = fake_hermes_env.db.get_task(conn, out["log_card_id"])
+    body = log_card.body or ""
+    assert "## Token Usage Summary" in body
+    assert "Worker (default)" in body and "100,000" in body
+    assert "Reviewer" in body and "150,000" in body
+    assert "Superpowers Takeover" in body and "80,000" in body
+    assert "Calling Mom Takeover" in body and "90,000" in body
+    assert "Calling Mom Advice" in body and "2,000" in body and "150" in body
