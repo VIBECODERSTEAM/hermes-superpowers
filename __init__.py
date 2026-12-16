@@ -122,12 +122,12 @@ def register(ctx: Any) -> None:
         def _slash_status(*_args: Any, **_kwargs: Any) -> str:
             raw = _hermes.load_config()
             sp = config.load_superpowers_config(raw)
-            routes = config.read_calling_mom_routes(raw)
+            routes = config.resolve_effective_mom_routes(raw)
             return (
                 f"Superpowers for Hermes active | Kanban DB: {'ok' if _hermes.has_kanban_db() else 'unavailable'} | "
-                f"Mom: {routes['mom_provider'] or '?'}/{routes['mom_model'] or '?'} | "
+                f"Mom takeover: {routes['mom_provider'] or '?'}/{routes['mom_model'] or '?'} | "
                 f"Reviewer: {routes['reviewer_profile'] or '?'} | "
-                f"Mom advice timeout: {sp['mom_advice_timeout_s']}s. "
+                f"Takeover after {sp['worker_review_failures_before_mom']} failed reviews. "
                 "Start a session with `/using-superpowers <topic>`."
             )
 
@@ -145,7 +145,7 @@ def register(ctx: Any) -> None:
             help="Inspect, verify, and configure Superpowers for Hermes",
             setup_fn=cli.setup_parser,
             handler_fn=cli.handle_cli,
-            description="status: show settings and bootstrap sizes. doctor: verify Kanban/Calling Mom/skills. setup: configure LLM override allowlist for Mom review advice.",
+            description="status: show settings and bootstrap sizes. doctor: verify Kanban/Calling Mom/skills. setup: configure review-failure Mom takeover and thresholds. log: sync and view execution log.",
         )
 
     logger.info("superpowers: registered Hermes-native plugin (%s)", skills_dir)

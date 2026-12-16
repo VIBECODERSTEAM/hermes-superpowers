@@ -11,9 +11,9 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 ![Superpowers for Hermes — End-to-End Workflow](assets/how-it-works.jpg)
 
 1. **Interactive Chat (`superpowers:using-superpowers` / `/using-superpowers`):** Runs Step 0 preflight (creates `.superpowers/inbox/` for dropping initial briefs, files, or starter `.zip` archives, and checks Git & remote setup), auto-creates a project Kanban board if missing, tracks interactive human stages with protected milestone cards (`[brainstorming]` → `.superpowers/attachments/IDEA.MD`; `[planning]` → `.superpowers/attachments/DESIGN.MD` + `PLAN.MD`), and recalls durable conventions from **Mnemosyne**. When Brainstorming finishes, you can continue Design & Planning in the same window or hand off to a fresh session (optionally on a stronger model) via `superpowers:refresh-session`.
-2. **Sequential Kanban Tasks (`superpowers_publish_plan`):** Publishes `Task 1 [review] → Task 2 [review] → … → Task N [review]` on a single shared git worktree (`dir:<worktree>`). On review rejections, everything stays inside the **same card**:
-   - **1st failed review:** Mom posts second-opinion advice (no execution takeover, no Olymp) and the worker retries.
-   - **2nd failed review:** The card's execution model escalates to Mom-grade while preserving prompt-cache prefixes and full history.
+2. **Sequential Kanban Tasks (`superpowers_publish_plan`):** Publishes `Task 1 [review] → Task 2 [review] → … → Task N [review]` on a single shared git worktree (`dir:<worktree>`), plus a live zero-LLM `[execution-log] [human] [local-only]` blocked card linked to `.superpowers/logs/execution-log.md`. On review rejections, everything stays inside the **same card**:
+   - **1st failed review:** The independent reviewer's `file:line` findings return directly to the worker for Attempt 2 (no redundant Mom summary call; `calling-mom`'s mid-run advisor remains available during worker runs).
+   - **2nd failed review:** The card's execution model escalates to Mom-grade (`model_override`) while preserving prompt-cache prefixes and full history.
    - **Subsequent Mom failures:** Nudges `calling-mom`'s native `second_opinion` / Olymp advisory gate before ever blocking for human input.
    - **Explicit human resume:** Resets retry counters without losing prior history or advice.
 3. **Final Whole-Branch Review (`[crit] [review]`):** Runs the full test suite (`verify:`) and hands the whole branch off to the independent `reviewer` profile for sign-off.
@@ -26,7 +26,8 @@ Based on the original [obra/superpowers](https://github.com/obra/superpowers) pr
 - **Fresh-Session Handoffs (`superpowers:refresh-session`):** Move Brainstorming → Planning into a clean session (even on a stronger model) or refresh a long polishing chat into a timestamped `.superpowers/handoffs/HANDOFF-*.md` + Mnemosyne notes. Hard-locks the old session so you can't drift, auto-loads only the skills needed for the current stage in the new window, and supports `superpowers:refresh-session resume` to pick any saved handoff.
 - **Plan-to-Kanban Execution:** Turns approved plans into a sequential chain of task cards on one shared git worktree, so each task builds cleanly on reviewed commits with zero git conflicts.
 - **Independent Review on Every Card:** Every task and the final whole-branch review run tests (`verify:`) and pass through an independent `reviewer` profile before moving forward.
-- **Smart `calling-mom` Review Escalation:** Keeps all native `calling-mom` and Olymp safeguards intact, while adding automatic review-failure recovery on the same card (Mom advice on failure #1 → Mom takeover on failure #2 → native Olymp advisory before asking you).
+- **Smart `calling-mom` Review Escalation:** Keeps all native `calling-mom` mid-run advisor, pre-flight, and Olymp safeguards intact, while adding automatic review-failure recovery on the same card (reviewer findings → worker retry → Mom takeover on failure #2 → native Olymp advisory before asking you).
+- **Live Zero-LLM Execution Log:** Automatically tracks every worker run, reviewer verdict, escalation, and model used in `.superpowers/logs/execution-log.md` and surfaces the latest card overview on a protected `[execution-log]` blocked card (`hermes superpowers log`).
 - **Human-Controlled Finish:** Pauses cleanly once implementation and final review pass — nothing merges, pushes, or creates a PR without your approval.
 - **Fits Your Hermes Stack:** Uses **Mnemosyne** for durable project knowledge and role-aware prompts tailored to Chat, Implementer, and Reviewer sessions.
 
@@ -38,8 +39,7 @@ hermes plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers
 
 # 2. Run interactive Superpowers setup for one profile at a time:
 #    - Without `-p`, lets you pick a single Hermes profile to configure (never modifies other profiles)
-#    - Picks review-failure Mom / Alt Mom models (or inherits from calling-mom) + thresholds
-#    - Grants plugins.entries.superpowers.llm access
+#    - Picks review-failure Mom takeover model (or inherits from calling-mom) + thresholds
 #    - Prints clear recommendations & commands for your `reviewer` profile and `calling-mom`
 hermes superpowers setup
 # Or target a specific profile directly:
@@ -52,19 +52,13 @@ hermes superpowers status
 
 ## Optional Configuration (`config.yaml`)
 
-Works out of the box by inheriting each profile's `calling_mom` Mom, Alt Mom, and `reviewer` configuration. Any `superpowers.mom` / `superpowers.mom_fallback` overrides apply to **code-review failures only** and never modify `calling_mom`'s own settings. Run `hermes superpowers setup` interactively (or with flags like `--mom`, `--alt-mom`, `--timeout`, `--max-tokens`, `--non-interactive`) or edit `config.yaml` directly:
+Works out of the box by inheriting each profile's `calling_mom` Mom and `reviewer` configuration. An optional `superpowers.mom` override applies to **code-review failure takeover only** and never modifies `calling_mom`'s own settings. Run `hermes superpowers setup` interactively (or with flags like `--mom`, `--worker-fails-before-mom`, `--mom-fails-before-human`, `--non-interactive`) or edit `config.yaml` directly:
 
 ```yaml
 superpowers:
-  mom:                                        # Optional review-failures-only override; omit to inherit calling_mom.mom
+  mom:                                        # Optional review-failure takeover override; omit to inherit calling_mom.mom
     provider: ""
     model: ""
-  mom_fallback:                               # Optional review-failures-only Alt Mom fallback
-    provider: ""
-    model: ""
-  mom_advice_on_first_review_failure: true
-  mom_advice_timeout_s: 120.0                 # Configurable timeout; bounded per hook slice; fails open
-  mom_advice_max_output_tokens: 4000          # Includes reasoning tokens; blocks for human if exhausted
   worker_review_failures_before_mom: 2
   mom_failures_after_advice_before_human: 2
 ```

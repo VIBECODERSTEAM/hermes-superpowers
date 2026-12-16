@@ -22,40 +22,33 @@ def test_no_other_module_imports_hermes_internals():
     assert violations == [], f"Private Hermes imports outside _hermes.py: {violations}"
 
 
-def test_config_merges_and_validates_configurable_timeout():
+def test_config_merges_and_validates_thresholds():
     import config
 
     default_cfg = config.load_superpowers_config({})
-    assert default_cfg["mom_advice_timeout_s"] == 120.0
-    assert default_cfg["mom_advice_max_output_tokens"] == 4000
     assert default_cfg["worker_review_failures_before_mom"] == 2
     assert default_cfg["mom_failures_after_advice_before_human"] == 2
+    assert "mom_advice_on_first_review_failure" not in default_cfg
 
     custom = config.load_superpowers_config(
         {
             "superpowers": {
-                "mom_advice_timeout_s": 25.0,
                 "worker_review_failures_before_mom": 3,
-                "mom_advice_on_first_review_failure": False,
+                "mom_failures_after_advice_before_human": 4,
             }
         }
     )
-    assert custom["mom_advice_timeout_s"] == 25.0
     assert custom["worker_review_failures_before_mom"] == 3
-    assert custom["mom_advice_on_first_review_failure"] is False
+    assert custom["mom_failures_after_advice_before_human"] == 4
 
     invalid = config.load_superpowers_config(
         {
             "superpowers": {
-                "mom_advice_timeout_s": -5,
-                "mom_advice_max_output_tokens": 10,
                 "worker_review_failures_before_mom": True,
                 "mom_failures_after_advice_before_human": "bad",
             }
         }
     )
-    assert invalid["mom_advice_timeout_s"] == 120.0
-    assert invalid["mom_advice_max_output_tokens"] == 4000
     assert invalid["worker_review_failures_before_mom"] == 2
     assert invalid["mom_failures_after_advice_before_human"] == 2
 
@@ -99,10 +92,10 @@ def test_read_calling_mom_routes_prefers_mom_block_over_legacy_top_level():
     assert legacy["mom_model"] == "legacy/model"
 
 
-def test_superpowers_mom_override_and_fallback_take_precedence_and_fall_back_to_calling_mom():
+def test_superpowers_mom_override_takes_precedence_and_falls_back_to_calling_mom():
     import config
 
-    # Superpowers explicit mom + mom_fallback win over calling_mom when configured
+    # Superpowers explicit mom wins over calling_mom when configured
     raw = {
         "calling_mom": {
             "mom": {"provider": "openrouter", "model": "deepseek/v4-flash"},
@@ -110,14 +103,14 @@ def test_superpowers_mom_override_and_fallback_take_precedence_and_fall_back_to_
         },
         "superpowers": {
             "mom": {"provider": "anthropic", "model": "claude-sonnet-5"},
-            "mom_fallback": {"provider": "openrouter", "model": "qwen/qwen3-coder"},
         },
     }
     routes = config.resolve_effective_mom_routes(raw)
     assert routes["mom_provider"] == "anthropic"
     assert routes["mom_model"] == "claude-sonnet-5"
-    assert routes["mom_fallback_provider"] == "openrouter"
-    assert routes["mom_fallback_model"] == "qwen/qwen3-coder"
+    assert routes["mom_source"] == "superpowers"
+    assert routes["mom_fallback_provider"] == "openai"
+    assert routes["mom_fallback_model"] == "gpt-4.1-mini"
 
     # When superpowers.mom is unset, inherits calling_mom.mom & calling_mom.mom_fallback
     raw2 = {
@@ -130,6 +123,7 @@ def test_superpowers_mom_override_and_fallback_take_precedence_and_fall_back_to_
     routes2 = config.resolve_effective_mom_routes(raw2)
     assert routes2["mom_provider"] == "openrouter"
     assert routes2["mom_model"] == "deepseek/v4-flash"
+    assert routes2["mom_source"] == "calling_mom"
     assert routes2["mom_fallback_provider"] == "openai"
     assert routes2["mom_fallback_model"] == "gpt-4.1-mini"
 

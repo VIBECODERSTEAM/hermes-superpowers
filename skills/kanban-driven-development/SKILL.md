@@ -32,7 +32,7 @@ Call `superpowers_publish_plan` with:
 
 Every implementation card stays on the **same card** through all retries and reviews — never create extra retry/fix cards:
 1. **Attempt 1 (Regular Worker):** Implements via TDD (`test-driven-development`), commits to the shared worktree, calls `kanban_complete` -> `calling-mom` runs `verify:` and routes `[review]` to the independent `reviewer` profile.
-2. **1st Failed Review (`changes_requested` #1):** Superpowers triggers a **Mom-only second opinion** (no takeover, no Olymp, restart-safe persistent dedupe, configurable `mom_advice_timeout_s`). The Worker waits cleanly until Mom's advice lands or timeout expires, then runs Attempt 2 using that advice.
+2. **1st Failed Review (`changes_requested` #1):** The independent reviewer's `file:line` findings return directly to the Worker for Attempt 2 on the same card (no redundant Superpowers Mom summary call; `calling-mom`'s mid-run advisor remains available during worker execution).
 3. **2nd Failed Review (`changes_requested` #2):** Superpowers upgrades the existing card's `model_override` to **Mom-grade** for Attempt 3+, preserving prompt-cache prefixes and full card history.
 4. **Subsequent Failures Under Mom:** `calling-mom`'s native advisory & **Olymp** mechanisms remain 100% preserved — Mom is nudged to consult native `second_opinion` (which runs `calling-mom`'s `_GATE` and Olymp caps) before the card is ever parked for human input.
 5. **Explicit Human Resume Reset:** Routine human questions/comments never erase escalation progress. Only an explicit human resume/retry (manual unblock or `/retry` / `[retry]` / `[reset]` / `[you via calling-mom]`) resets failure counters while preserving 100% of card comments and advice.

@@ -25,49 +25,17 @@ class SetupCancelled(Exception):
 
 def setup_parser(parser: argparse.ArgumentParser) -> None:
     sub = parser.add_subparsers(dest="superpowers_cmd")
-    sub.add_parser("status", help="Show Superpowers config, effective Mom routes, and bootstrap sizes")
-    sub.add_parser("doctor", help="Verify Hermes Kanban DB, reviewer profile, skills, and LLM override permissions")
+    sub.add_parser("status", help="Show Superpowers config, effective Mom takeover route, and bootstrap sizes")
+    sub.add_parser("doctor", help="Verify Hermes Kanban DB, reviewer profile, skills, and Mom escalation route")
 
     sp_setup = sub.add_parser(
         "setup",
-        help="Configure Superpowers for one Hermes profile (Mom / Alt Mom routes, thresholds, LLM permissions, and recommendations)",
+        help="Configure Superpowers for one Hermes profile (review-failure Mom takeover model, thresholds, and health checks)",
     )
     sp_setup.add_argument(
         "--mom",
         default=None,
-        help="Review-failure Mom route as PROVIDER/MODEL (or 'inherit' to use calling-mom's Mom)",
-    )
-    sp_setup.add_argument(
-        "--alt-mom",
-        default=None,
-        help="Review-failure Alt Mom fallback route as PROVIDER/MODEL (or 'none' to clear)",
-    )
-    advice_grp = sp_setup.add_mutually_exclusive_group()
-    advice_grp.add_argument(
-        "--first-review-advice",
-        dest="mom_advice_on_first_review_failure",
-        action="store_true",
-        default=None,
-        help="Enable Mom second-opinion advice after the 1st failed review",
-    )
-    advice_grp.add_argument(
-        "--no-first-review-advice",
-        dest="mom_advice_on_first_review_failure",
-        action="store_false",
-        default=None,
-        help="Disable Mom second-opinion advice after the 1st failed review",
-    )
-    sp_setup.add_argument(
-        "--timeout",
-        type=float,
-        default=None,
-        help="Mom advice timeout in seconds (default: 120.0)",
-    )
-    sp_setup.add_argument(
-        "--max-tokens",
-        type=int,
-        default=None,
-        help="Max output tokens for Mom advice (default: 4000)",
+        help="Review-failure Mom takeover route as PROVIDER/MODEL (or 'inherit' to use calling-mom's Mom)",
     )
     sp_setup.add_argument(
         "--worker-fails-before-mom",
@@ -84,7 +52,7 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
     sp_setup.add_argument(
         "--non-interactive",
         action="store_true",
-        help="Apply flags and sync plugins.entries.superpowers.llm without interactive prompts",
+        help="Apply flags without interactive prompts",
     )
 
     sp_log = sub.add_parser(
@@ -119,18 +87,9 @@ def _cmd_status() -> int:
     routes = config.resolve_effective_mom_routes(raw)
     print(f"Superpowers for Hermes (Hermes {_hermes.hermes_version()}, profile: {_hermes.current_profile()})")
     print(f"  Kanban DB boundary : {'ok' if _hermes.has_kanban_db() else f'ERROR ({_hermes.ERROR})'}")
-    print(f"  Mom route          : {_fmt_route(routes['mom_provider'], routes['mom_model'], routes['mom_source'])}")
-    print(
-        f"  Alt Mom fallback   : "
-        f"{_fmt_route(routes['mom_fallback_provider'], routes['mom_fallback_model'], routes['mom_fallback_source'])}"
-    )
+    print(f"  Mom takeover route : {_fmt_route(routes['mom_provider'], routes['mom_model'], routes['mom_source'])}")
     print(f"  Reviewer profile   : {routes['reviewer_profile'] or '(unset)'}")
-    print(f"  Project files      : .superpowers/{{attachments,handoffs,inbox}}/")
-    print(
-        f"  1st-review advice  : {'enabled' if sp['mom_advice_on_first_review_failure'] else 'disabled'} "
-        f"(timeout {sp['mom_advice_timeout_s']}s, max {sp['mom_advice_max_output_tokens']} tokens, "
-        f"hook budget {_hermes.hook_budget(raw)}s)"
-    )
+    print(f"  Project files      : .superpowers/{{attachments,handoffs,inbox,logs}}/")
     print(
         f"  Review escalation  : {sp['worker_review_failures_before_mom']} worker fails -> Mom takeover; "
         f"{sp['mom_failures_after_advice_before_human']} Mom fails after advice -> human pause"
@@ -167,39 +126,15 @@ def _cmd_doctor() -> int:
     else:
         print(f"[WARN] Reviewer profile '{reviewer}' not installed (required for strict [review] plans)")
 
-    llm = (((raw.get("plugins") or {}).get("entries") or {}).get("superpowers") or {}).get("llm") or {}
-    allowed_models = set(llm.get("allowed_models") or [])
-    allowed_providers = set(llm.get("allowed_providers") or [])
-
     if routes["mom_model"] and routes["mom_provider"]:
-        if (
-            llm.get("allow_model_override")
-            and llm.get("allow_provider_override")
-            and routes["mom_model"] in allowed_models
-            and routes["mom_provider"] in allowed_providers
-        ):
-            print(
-                f"[OK]   plugins.entries.superpowers.llm allows Mom "
-                f"({routes['mom_provider']}/{routes['mom_model']})"
-            )
-        else:
-            print("[WARN] plugins.entries.superpowers.llm not configured for Mom advice — run `hermes superpowers setup`")
+        print(
+            f"[OK]   Mom takeover route ready "
+            f"({routes['mom_provider']}/{routes['mom_model']}, source: {routes['mom_source']})"
+        )
+    elif reviewer and _hermes.current_profile() == reviewer:
+        print("[OK]   Reviewer profile (no Mom takeover route required)")
     else:
         print("[WARN] Mom model/provider not configured — run `hermes superpowers setup` or `hermes calling-mom setup`")
-
-    if routes["mom_fallback_model"] and routes["mom_fallback_provider"]:
-        if (
-            llm.get("allow_model_override")
-            and llm.get("allow_provider_override")
-            and routes["mom_fallback_model"] in allowed_models
-            and routes["mom_fallback_provider"] in allowed_providers
-        ):
-            print(
-                f"[OK]   plugins.entries.superpowers.llm allows Alt Mom "
-                f"({routes['mom_fallback_provider']}/{routes['mom_fallback_model']})"
-            )
-        else:
-            print("[WARN] plugins.entries.superpowers.llm missing Alt Mom — run `hermes superpowers setup`")
 
     return 0 if ok else 1
 
@@ -410,10 +345,6 @@ def _prompt_int(label: str, current: int, *, minimum: int, ask: Callable[[str], 
 def _has_explicit_flags(args: Any) -> bool:
     flag_attrs = (
         "mom",
-        "alt_mom",
-        "mom_advice_on_first_review_failure",
-        "timeout",
-        "max_tokens",
         "worker_fails_before_mom",
         "mom_fails_before_human",
     )
@@ -631,12 +562,9 @@ def _print_setup_recommendations(
 
             if missing_models:
                 sp_mom = (prof_raw.get("superpowers") or {}).get("mom") or {}
-                sp_fb = (prof_raw.get("superpowers") or {}).get("mom_fallback") or {}
                 hint_flags = ""
                 if sp_mom.get("provider") and sp_mom.get("model"):
                     hint_flags += f" --mom {sp_mom['provider']}/{sp_mom['model']}"
-                    if sp_fb.get("provider") and sp_fb.get("model"):
-                        hint_flags += f" --fallback {sp_fb['provider']}/{sp_fb['model']}"
                 blocks = [
                     _format_cmd_block(
                         f"To configure calling-mom on '{target_profile}' interactively run:",
@@ -690,8 +618,8 @@ def run_setup(
             use_menu = bool(ask is input and _hermes.has_menu())
             model_picker_footer = (
                 f"Profile: {target_profile}\n"
-                "Mom / Alt Mom chosen here are used for code-review failures only "
-                "(1st-failure advice & 2nd-failure takeover) and do NOT modify calling_mom's config.\n"
+                "Mom chosen here is used for repeated code-review failure takeover only "
+                "and does NOT modify calling_mom's config.\n"
                 "Choose 'Inherit from calling-mom' to reuse this profile's existing calling_mom Mom model."
             )
             if not use_menu:
@@ -704,7 +632,7 @@ def run_setup(
                 else "Inherit from calling-mom (not set yet)"
             )
             mom_prov, mom_mod = _pick_route_interactive(
-                "Review-failure Mom (review failures only: 1st-failure advice & 2nd-failure takeover)",
+                "Review-failure Mom takeover model (used when a card fails code review repeatedly)",
                 providers=providers,
                 current_provider=str(cur_sp_mom.get("provider") or ""),
                 current_model=str(cur_sp_mom.get("model") or ""),
@@ -716,45 +644,15 @@ def run_setup(
                 footer=model_picker_footer,
             )
             sp_updates["mom"] = {"provider": mom_prov, "model": mom_mod} if (mom_prov and mom_mod) else _UNSET
-
-            cur_sp_fb = sp_cur.get("mom_fallback") or {}
-            fb_none_label = (
-                f"Inherit from calling-mom ({cm_routes['mom_fallback_provider']}/{cm_routes['mom_fallback_model']})"
-                if (cm_routes["mom_fallback_provider"] and cm_routes["mom_fallback_model"])
-                else "None (no Alt Mom fallback)"
-            )
-            fb_prov, fb_mod = _pick_route_interactive(
-                "Review-failure Alt Mom fallback (review failures only: used if primary Mom fails)",
-                providers=providers,
-                current_provider=str(cur_sp_fb.get("provider") or ""),
-                current_model=str(cur_sp_fb.get("model") or ""),
-                none_label=fb_none_label,
-                default_to_none=not (cur_sp_fb.get("provider") and cur_sp_fb.get("model")),
-                ask=ask,
-                say=say,
-                use_menu=use_menu,
-                footer=model_picker_footer,
-            )
-            sp_updates["mom_fallback"] = {"provider": fb_prov, "model": fb_mod} if (fb_prov and fb_mod) else _UNSET
             if use_menu:
                 say(f"\nSuperpowers setup -> profile: {target_profile}")
-                say(f"  Review-failure Mom     : {f'{mom_prov}/{mom_mod}' if (mom_prov and mom_mod) else cm_mom_label}")
-                say(f"  Review-failure Alt Mom : {f'{fb_prov}/{fb_mod}' if (fb_prov and fb_mod) else fb_none_label}")
+                say(f"  Review-failure Mom takeover : {f'{mom_prov}/{mom_mod}' if (mom_prov and mom_mod) else cm_mom_label}")
 
             try:
                 sys.stdout.flush()
             except Exception:
                 pass
             say("\nOptional Superpowers settings (press Enter to keep default):")
-            sp_updates["mom_advice_on_first_review_failure"] = _prompt_bool(
-                "Mom advice on 1st failed review", bool(sp_cur["mom_advice_on_first_review_failure"]), ask
-            )
-            sp_updates["mom_advice_timeout_s"] = _prompt_float(
-                "Mom advice timeout (seconds)", float(sp_cur["mom_advice_timeout_s"]), minimum=0.05, ask=ask
-            )
-            sp_updates["mom_advice_max_output_tokens"] = _prompt_int(
-                "Mom advice max output tokens", int(sp_cur["mom_advice_max_output_tokens"]), minimum=32, ask=ask
-            )
             sp_updates["worker_review_failures_before_mom"] = _prompt_int(
                 "Worker failed reviews before Mom takeover",
                 int(sp_cur["worker_review_failures_before_mom"]),
@@ -775,22 +673,6 @@ def run_setup(
                 else:
                     p, m = _parse_route_spec(args.mom)
                     sp_updates["mom"] = {"provider": p, "model": m}
-            if args.alt_mom is not None:
-                if args.alt_mom.strip().lower() in {"inherit", "none", ""}:
-                    sp_updates["mom_fallback"] = _UNSET
-                else:
-                    p, m = _parse_route_spec(args.alt_mom)
-                    sp_updates["mom_fallback"] = {"provider": p, "model": m}
-            if args.mom_advice_on_first_review_failure is not None:
-                sp_updates["mom_advice_on_first_review_failure"] = bool(args.mom_advice_on_first_review_failure)
-            if args.timeout is not None:
-                if args.timeout < 0.05:
-                    raise ValueError("--timeout must be >= 0.05")
-                sp_updates["mom_advice_timeout_s"] = float(args.timeout)
-            if args.max_tokens is not None:
-                if args.max_tokens < 32:
-                    raise ValueError("--max-tokens must be >= 32")
-                sp_updates["mom_advice_max_output_tokens"] = int(args.max_tokens)
             if args.worker_fails_before_mom is not None:
                 if args.worker_fails_before_mom < 1:
                     raise ValueError("--worker-fails-before-mom must be >= 1")
@@ -809,6 +691,13 @@ def run_setup(
 
     if sp_updates:
         prof_sp = dict(prof_raw.get("superpowers") or {}) if isinstance(prof_raw.get("superpowers"), dict) else {}
+        for legacy_key in (
+            "mom_advice_on_first_review_failure",
+            "mom_advice_timeout_s",
+            "mom_advice_max_output_tokens",
+            "mom_fallback",
+        ):
+            prof_sp.pop(legacy_key, None)
         for k, v in sp_updates.items():
             if v is _UNSET:
                 prof_sp.pop(k, None)
@@ -817,25 +706,21 @@ def run_setup(
         prof_raw["superpowers"] = prof_sp
 
     eff = config.resolve_effective_mom_routes(prof_raw)
-    routes_to_allow: list[tuple[str, str]] = []
-    if eff["mom_provider"] and eff["mom_model"]:
-        routes_to_allow.append((eff["mom_provider"], eff["mom_model"]))
-    if eff["mom_fallback_provider"] and eff["mom_fallback_model"]:
-        routes_to_allow.append((eff["mom_fallback_provider"], eff["mom_fallback_model"]))
-
-    if not routes_to_allow and not interactive and not (args is not None and _has_explicit_flags(args)):
+    if not (eff["mom_provider"] and eff["mom_model"]) and not interactive and not (args is not None and _has_explicit_flags(args)):
         say(
             f"Profile '{target_profile}': no Mom provider/model configured yet. "
             "Run `hermes superpowers setup` interactively or `hermes calling-mom setup` first."
         )
         return 1
 
-    if routes_to_allow:
-        _sync_llm_allowlist(prof_raw, routes_to_allow)
     _hermes.save_profile_config(prof_raw, profile=target_profile)
 
-    summary_routes = ", ".join(f"{p}/{m}" for p, m in routes_to_allow) if routes_to_allow else "(none)"
-    say(f"Saved Superpowers config for profile '{target_profile}' (LLM allowlist: {summary_routes}).")
+    eff_mom_str = (
+        f"{eff['mom_provider']}/{eff['mom_model']} ({eff['mom_source']})"
+        if (eff["mom_provider"] and eff["mom_model"])
+        else "(unset)"
+    )
+    say(f"Saved Superpowers config for profile '{target_profile}' (Mom takeover: {eff_mom_str}).")
 
     if interactive:
         _print_setup_recommendations(target_profile, prof_raw, eff, say=say)

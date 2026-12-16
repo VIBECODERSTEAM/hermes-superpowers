@@ -6,10 +6,6 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "mom": {"provider": "", "model": ""},
-    "mom_fallback": {"provider": "", "model": ""},
-    "mom_advice_on_first_review_failure": True,
-    "mom_advice_timeout_s": 120.0,
-    "mom_advice_max_output_tokens": 4000,
     "worker_review_failures_before_mom": 2,
     "mom_failures_after_advice_before_human": 2,
 }
@@ -74,10 +70,6 @@ def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[st
     section = raw_config.get("superpowers") if isinstance(raw_config, dict) else None
     cfg = _merge(DEFAULTS, section if isinstance(section, dict) else {})
 
-    if cfg["mom_advice_timeout_s"] < 0.05:
-        cfg["mom_advice_timeout_s"] = DEFAULTS["mom_advice_timeout_s"]
-    if cfg["mom_advice_max_output_tokens"] < 32:
-        cfg["mom_advice_max_output_tokens"] = DEFAULTS["mom_advice_max_output_tokens"]
     if cfg["worker_review_failures_before_mom"] < 1:
         cfg["worker_review_failures_before_mom"] = DEFAULTS["worker_review_failures_before_mom"]
     if cfg["mom_failures_after_advice_before_human"] < 1:
@@ -161,7 +153,7 @@ def read_calling_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[st
 
 
 def resolve_effective_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return effective Mom & Alt Mom routes: ``superpowers.*`` overrides take precedence over ``calling_mom.*``."""
+    """Return effective Mom takeover route: ``superpowers.mom`` override takes precedence over ``calling_mom.mom``."""
     if raw_config is None:
         try:
             from . import _hermes
@@ -183,16 +175,8 @@ def resolve_effective_mom_routes(raw_config: dict[str, Any] | None = None) -> di
     else:
         routes["mom_source"] = "calling_mom" if (routes["mom_provider"] and routes["mom_model"]) else ""
 
-    sp_fb = sp.get("mom_fallback") if isinstance(sp.get("mom_fallback"), dict) else {}
-    sp_fb_prov = str(sp_fb.get("provider") or "").strip()
-    sp_fb_mod = str(sp_fb.get("model") or "").strip()
-    if sp_fb_prov and sp_fb_mod:
-        routes["mom_fallback_provider"] = sp_fb_prov
-        routes["mom_fallback_model"] = sp_fb_mod
-        routes["mom_fallback_source"] = "superpowers"
-    else:
-        routes["mom_fallback_source"] = (
-            "calling_mom" if (routes["mom_fallback_provider"] and routes["mom_fallback_model"]) else ""
-        )
+    routes["mom_fallback_source"] = (
+        "calling_mom" if (routes["mom_fallback_provider"] and routes["mom_fallback_model"]) else ""
+    )
 
     return routes

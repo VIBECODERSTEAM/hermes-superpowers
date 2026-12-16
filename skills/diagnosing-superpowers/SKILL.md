@@ -15,8 +15,8 @@ Systematically diagnose why a Superpowers skill, Brainstorming card, Kanban plan
 2. **Check Protected Cards & Board State:**
    - Run `superpowers_plan_status(plan_slug=...)` or `hermes kanban list --json`.
    - Verify `[brainstorming]` and `[Decision]` cards carry `[human] [local-only]`, `assignee=None`, and `status=blocked (needs_input)`.
-3. **Check Escalation & Deduplication State:**
-   - Inspect card comments (`kanban_show`) for `[superpowers/mom-advice:rev-<id>]`, `[superpowers/mom-advice-timeout:rev-<id>]`, `[superpowers/review-escalation:rev-<id>]`, and `calling-mom` advice comments.
-   - Inspect `<hermes_data>/plugin-data/superpowers/superpowers-state.json` for stuck/expired `pending` records.
-   - Verify `plugins.entries.superpowers.llm` grants `allow_model_override: true` for Calling Mom's Mom model (fix with `hermes superpowers setup`).
+3. **Check Escalation & Execution Log:**
+   - Inspect card comments (`kanban_show`) for `[superpowers/review-escalation:rev-<id>]` and `calling-mom` advisor / pre-flight comments.
+   - Run `hermes superpowers log --sync` or inspect `<project>/.superpowers/logs/execution-log.md` and the protected `[execution-log]` blocked card.
+   - Verify `calling_mom.mom` (or `superpowers.mom` override) is configured for Mom takeover (`hermes superpowers setup`).
 4. **Report Root Cause First:** Present concrete evidence (command outputs, card events, config keys) before recommending changes.

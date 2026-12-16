@@ -145,7 +145,7 @@ def _build_implementer_bootstrap(skills_dir: str) -> str:
         "Do NOT start brainstorming, do NOT create extra retry/fix cards, and do NOT spawn duplicate reviewer subagents.",
         "",
         "## Mandatory Card Execution Workflow",
-        "1. **Read the Card & All Comments First:** Call `kanban_show` immediately. Read prior reviewer findings (`changes_requested`), Mom advice (`[superpowers/mom-advice]` / `calling-mom` advisor), and any Olymp advice before editing any file.",
+        "1. **Read the Card & All Comments First:** Call `kanban_show` immediately. Read prior reviewer findings (`changes_requested`) and any `calling-mom` advisor / Olymp comments before editing any file.",
         "2. **Mnemosyne (High-Signal Only):** Recall relevant project conventions or architectural rulings if available. Store ONLY durable discoveries (never routine task execution logs — those stay in card comments).",
         '3. **Strict TDD & Debugging:** Follow `skill_view("superpowers:test-driven-development")` (RED -> watch fail -> minimal GREEN -> watch pass) and `skill_view("superpowers:systematic-debugging")` on failures.',
         '4. **Verification & Review Handoff:** Commit cleanly inside your assigned shared worktree (`HERMES_KANBAN_WORKSPACE`), verify all tests pass (`skill_view("superpowers:verification-before-completion")`), and call `kanban_complete` with commit hashes + test output. `calling-mom` will run `verify:` and hand off `[review]` cards to the independent reviewer.',

@@ -25,4 +25,4 @@ When reviewing a Kanban card (or Final Whole-Branch Review):
 ## Verdict (Same Card Only)
 
 - **Approved (0 Critical, 0 Important):** Call `kanban_complete` with a concise summary of what you verified (and any non-blocking Minor notes).
-- **Changes Required (any spec gap, Critical, or Important issue):** Call `kanban_request_changes` with exact `file:line` references, why each finding matters, and concrete required fixes. Do **not** create extra cards; Hermes returns this same card to the implementer (triggering Superpowers + `calling-mom`'s Mom advice / escalation ladder automatically).
+- **Changes Required (any spec gap, Critical, or Important issue):** Call `kanban_request_changes` with exact `file:line` references, why each finding matters, and concrete required fixes. Do **not** create extra cards; Hermes returns your findings directly to the implementer on this same card (and escalates to Mom takeover automatically if repeated reviews fail).
