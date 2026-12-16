@@ -300,6 +300,34 @@ def get_pending_handoff(project_dir: str | Path, *, path: Path | None = None) ->
         return dict(rec) if isinstance(rec, dict) else None
 
 
+def get_latest_pending_handoff(*, path: Path | None = None) -> dict[str, Any] | None:
+    """Return the most recently created pending handoff for this Hermes profile, or None."""
+    target = path or state_path()
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        recs = [r for r in data["pending_handoffs"].values() if isinstance(r, dict) and r.get("handoff_path")]
+        if not recs:
+            return None
+        recs.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("handoff_path") or "")), reverse=True)
+        return dict(recs[0])
+
+
+def get_last_project_dir(*, path: Path | None = None) -> str | None:
+    """Return the most recent project_dir recorded by handoffs or closed sessions in this profile."""
+    target = path or state_path()
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        pending = [r for r in data["pending_handoffs"].values() if isinstance(r, dict) and r.get("project_dir")]
+        if pending:
+            pending.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+            return str(pending[0]["project_dir"])
+        closed = [r for r in data["closed_sessions"].values() if isinstance(r, dict) and r.get("project_dir")]
+        if closed:
+            closed.sort(key=lambda r: float(r.get("closed_at") or 0.0), reverse=True)
+            return str(closed[0]["project_dir"])
+        return None
+
+
 def consume_pending_handoff(
     project_dir: str | Path,
     *,

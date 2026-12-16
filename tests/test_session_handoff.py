@@ -355,3 +355,56 @@ def test_using_superpowers_fresh_start_is_not_hijacked_by_old_pending_handoff(
     assert ctx is not None
     assert "SUPERPOWERS_BRAINSTORM_SESSION" in ctx["context"]
     assert "SUPERPOWERS_SESSION_HANDOFF" not in ctx["context"]
+
+
+def test_desktop_cwd_inside_hermes_home_still_auto_loads_and_resumes_profile_handoff(
+    fake_hermes_env, tmp_path, monkeypatch
+):
+    import bootstrap
+    import handoff
+    import state
+
+    project_dir = tmp_path / "projects" / "mafiaonline_factory"
+    project_dir.mkdir(parents=True)
+    hermes_cwd = tmp_path / ".hermes"
+    hermes_cwd.mkdir()
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+
+    created = json.loads(
+        handoff.handle_session_handoff(
+            {
+                "action": "create",
+                "project_dir": str(project_dir),
+                "stage": "brainstorming",
+                "status": "in_progress",
+                "summary": "Audit done; ready for Step 2 approaches.",
+                "content": "# Handoff\nAudit complete in AUDIT.md.",
+                "session_id": "desktop-s1",
+            }
+        )
+    )
+    assert created["ok"] is True
+
+    # Simulate Hermes Agent Desktop where gateway cwd is ~/.hermes
+    monkeypatch.chdir(hermes_cwd)
+
+    # 1. Explicit list without project_dir still finds the profile's handoff directory
+    listed = json.loads(handoff.handle_session_handoff({"action": "list"}))
+    assert listed["ok"] is True
+    assert len(listed["handoffs"]) == 1
+    assert listed["handoffs"][0]["handoff_path"] == created["handoff_path"]
+
+    # 2. Brand-new Desktop session auto-loads the profile's pending handoff
+    skills_dir = _stage_minimal_skills(tmp_path)
+    hook = bootstrap.make_pre_llm_hook(str(skills_dir))
+    ctx = hook(
+        session_id="desktop-s2",
+        user_message="Continue from our handoff",
+        is_first_turn=True,
+        platform="desktop",
+    )
+    assert ctx is not None
+    assert "SUPERPOWERS_SESSION_HANDOFF" in ctx["context"]
+    assert created["handoff_path"] in ctx["context"]
+    assert state.get_pending_handoff(str(project_dir)) is None
+

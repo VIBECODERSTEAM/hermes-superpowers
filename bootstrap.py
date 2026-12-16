@@ -328,11 +328,22 @@ def make_pre_llm_hook(skills_dir: str):
                 )
         elif is_first_turn and not topic:
             try:
-                cwd_str = str(Path.cwd().resolve())
+                cwd_path = Path.cwd().resolve()
+                cwd_str = str(cwd_path)
                 pending = state.get_pending_handoff(cwd_str)
+                if pending is None:
+                    is_non_project = tools.is_hermes_internal_dir(cwd_path)
+                    if not is_non_project:
+                        try:
+                            is_non_project = cwd_path == Path.home().resolve()
+                        except Exception:
+                            pass
+                    if is_non_project:
+                        pending = state.get_latest_pending_handoff()
                 if pending and pending.get("handoff_path") and Path(pending["handoff_path"]).is_file():
+                    target_proj = str(pending.get("project_dir") or cwd_str)
                     consumed = state.consume_pending_handoff(
-                        cwd_str, session_id=sid, handoff_path=str(pending["handoff_path"])
+                        target_proj, session_id=sid, handoff_path=str(pending["handoff_path"])
                     )
                     if consumed is not None:
                         addon = "\n\n" + handoff.format_auto_load_pointer(consumed)

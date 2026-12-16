@@ -291,10 +291,27 @@ def format_auto_load_pointer(record: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _resolve_handoff_project_dir(explicit_project_dir: Any) -> Path:
+    if explicit_project_dir and str(explicit_project_dir).strip():
+        return Path(str(explicit_project_dir)).expanduser().resolve()
+    cwd = Path.cwd().resolve()
+    is_non_project = tools.is_hermes_internal_dir(cwd)
+    if not is_non_project:
+        try:
+            is_non_project = cwd == Path.home().resolve()
+        except Exception:
+            pass
+    if is_non_project:
+        last_proj = state.get_last_project_dir()
+        if last_proj:
+            return Path(last_proj).expanduser().resolve()
+    return cwd
+
+
 def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
     args = args or {}
     action = str(args.get("action") or "").strip().lower()
-    proj = Path(args["project_dir"]).expanduser().resolve() if args.get("project_dir") else Path.cwd().resolve()
+    proj = _resolve_handoff_project_dir(args.get("project_dir"))
     hdir = tools.handoffs_dir(proj)
 
     try:
