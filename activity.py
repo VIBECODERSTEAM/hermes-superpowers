@@ -772,27 +772,39 @@ def sync_board_log(
         }
 
 
-def _extract_tool_rejection(result: Any) -> str | None:
-    """Return a concise rejection reason if a Kanban tool call was blocked/rejected (e.g. calling-mom verify: gate)."""
+def _classify_tool_result(result: Any) -> tuple[str, str]:
+    """Classify a Kanban tool call result as ``('ok', '')``, ``('ignore', '')``, ``('review_handoff', '')``, or ``('blocked', reason)``."""
     if result is None:
-        return None
+        return "ok", ""
+    text = ""
     if isinstance(result, dict):
-        if result.get("ok") is False or result.get("error") or result.get("blocked"):
-            return str(result.get("error") or result.get("message") or result.get("blocked") or "rejected")
-        return None
-    text = str(result).strip()
-    if not text:
-        return None
-    if text.startswith("{"):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                if parsed.get("ok") is False or parsed.get("error") or parsed.get("blocked"):
-                    return str(parsed.get("error") or parsed.get("message") or parsed.get("blocked") or "rejected")
-                return None
-        except ValueError:
-            pass
+        text = str(result.get("error") or result.get("message") or result.get("blocked") or "")
+        is_err = bool(result.get("ok") is False or result.get("error") or result.get("blocked"))
+    else:
+        raw = str(result).strip()
+        is_err = False
+        if raw.startswith("{"):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    text = str(parsed.get("error") or parsed.get("message") or parsed.get("blocked") or "")
+                    is_err = bool(parsed.get("ok") is False or parsed.get("error") or parsed.get("blocked"))
+                else:
+                    text = raw
+            except ValueError:
+                text = raw
+        else:
+            text = raw
+
     low = text.lower()
+    # Calling Mom async verify: polling wait — skip completely to avoid log spam
+    if "verify running:" in low or "call kanban_complete again" in low:
+        return "ignore", ""
+    # Calling Mom intercepts kanban_complete on [review] cards and hands off to reviewer — that IS success!
+    if "handed to the reviewer profile" in low or ("marked for review" in low and "kanban_request_review" in low):
+        return "review_handoff", ""
+    if is_err:
+        return "blocked", text or "rejected"
     if any(
         marker in low
         for marker in (
@@ -805,8 +817,8 @@ def _extract_tool_rejection(result: Any) -> str | None:
             "error:",
         )
     ):
-        return text
-    return None
+        return "blocked", text
+    return "ok", ""
 
 
 def on_post_tool_call(
@@ -840,9 +852,11 @@ def on_post_tool_call(
             model_label = get_run_model(task_id, task=task, raw_config=raw_cfg)
             a = args or {}
 
-            rejection = _extract_tool_rejection(result)
-            if status == "error" or rejection:
-                reason = rejection or _clean_one_line(str(result or f"{tool_name} failed"), limit=200)
+            kind, detail = _classify_tool_result(result)
+            if kind == "ignore":
+                return
+            if kind == "blocked" or (status == "error" and kind != "review_handoff"):
+                reason = detail or _clean_one_line(str(result or f"{tool_name} failed"), limit=200)
                 record_event(
                     conn,
                     task_id=task_id,
@@ -854,7 +868,10 @@ def on_post_tool_call(
                 )
                 return
 
-            if tool_name == "kanban_request_changes":
+            if kind == "review_handoff":
+                event_name = "worker_finished [OK -> review]"
+                summary = str(a.get("summary") or "Worker finished OK; handed off to reviewer")
+            elif tool_name == "kanban_request_changes":
                 event_name = "review_finished [CHANGES_REQUESTED]"
                 summary = str(a.get("reason") or a.get("summary") or "Changes requested by reviewer")
             elif tool_name == "kanban_block":

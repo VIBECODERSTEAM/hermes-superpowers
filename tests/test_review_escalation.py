@@ -594,15 +594,34 @@ def test_blocked_kanban_complete_logs_mid_run_rejection_and_card_body_sorts_chro
     monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
     monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
     monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    # 1. Async verify polling wait -> ignored (no log spam!)
+    activity.on_post_tool_call(
+        tool_name="kanban_complete",
+        args={"task_id": tid, "summary": "done"},
+        result='{"error": "verify running: python3 scripts/verify64.py cashin. Do not edit files. Call kanban_complete again"}',
+        status="error",
+    )
+    # 2. Genuine verify failure -> logged as blocked
     activity.on_post_tool_call(
         tool_name="kanban_complete",
         args={"task_id": tid, "summary": "done"},
         result='{"error": "verify failed: dirty worktree"}',
         status="ok",
     )
+    # 3. Calling Mom [review] handoff message -> logged cleanly as worker_finished [OK -> review]!
+    activity.on_post_tool_call(
+        tool_name="kanban_complete",
+        args={"task_id": tid, "summary": "Cashin complete at 25aaedb"},
+        result='{"blocked": "This card is marked for review. Your result was handed to the reviewer profile \'reviewer\' (kanban_request_review)."}',
+        status="error",
+    )
 
     log_card = [t for t in fake_hermes_env.db.list_tasks(conn) if "[execution-log]" in t.title][0]
     body = log_card.body or ""
+    assert "verify running:" not in body
     assert "kanban_complete_blocked (mid-run)" in body
-    assert "worker_finished [OK -> review]" not in body
+    assert "verify failed: dirty worktree" in body
+    assert "worker_finished [OK -> review]" in body
+    assert "Cashin complete at 25aaedb" in body
     assert body.index("worker_started") < body.index("calling_mom_advice (mid-run)")
