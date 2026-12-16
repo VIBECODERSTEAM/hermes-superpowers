@@ -567,3 +567,42 @@ def test_sync_board_backfills_claimed_runs_as_worker_started_and_review_started(
     assert "worker_finished [ERROR: crashed]" in text
     assert "review_started" in text
     assert "run #13" in text
+
+
+
+def test_blocked_kanban_complete_logs_mid_run_rejection_and_card_body_sorts_chronologically(
+    fake_hermes_env, tmp_path, monkeypatch
+):
+    import activity
+
+    project_dir = tmp_path / "rej_proj"
+    worktree_dir = tmp_path / "rej_proj.worktrees" / "v64"
+    project_dir.mkdir()
+    worktree_dir.mkdir(parents=True)
+    conn, tid = _make_plan_card_for_log(
+        fake_hermes_env,
+        title="[plan:v64] [Task 2/2] 02 Containment [review]",
+        project_dir=project_dir,
+        worktree_dir=worktree_dir,
+        status="running",
+    )
+
+    # Record events out of timestamp order -> card overview must sort chronologically
+    activity.record_event(conn, task_id=tid, event="calling_mom_advice (mid-run)", actor="coder", model="m", summary="later", board="default", ts=2000)
+    activity.record_event(conn, task_id=tid, event="worker_started", actor="coder", model="m", summary="earlier", board="default", ts=1000)
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    activity.on_post_tool_call(
+        tool_name="kanban_complete",
+        args={"task_id": tid, "summary": "done"},
+        result='{"error": "verify failed: dirty worktree"}',
+        status="ok",
+    )
+
+    log_card = [t for t in fake_hermes_env.db.list_tasks(conn) if "[execution-log]" in t.title][0]
+    body = log_card.body or ""
+    assert "kanban_complete_blocked (mid-run)" in body
+    assert "worker_finished [OK -> review]" not in body
+    assert body.index("worker_started") < body.index("calling_mom_advice (mid-run)")

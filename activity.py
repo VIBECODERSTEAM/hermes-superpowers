@@ -342,6 +342,7 @@ def _render_log_card_body(
     log_link = _file_link(md_path)
     progress = _plan_progress_line(tasks)
     updated_at = _utc_iso()
+    events = sorted(events, key=lambda r: float(r.get("ts") or 0.0))
 
     tasks_by_id = {t.id: t for t in tasks}
     target_id = focus_task_id
@@ -750,6 +751,10 @@ def sync_board_log(
                         f"{_clean_one_line(entry.get('summary'), limit=220)} |\n"
                     )
                 md_path.write_text(header + "".join(rows_md), encoding="utf-8")
+                jsonl_path.write_text(
+                    "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in all_events),
+                    encoding="utf-8",
+                )
         body = _render_log_card_body(
             project_dir=resolved_proj,
             tasks=tasks,
@@ -767,6 +772,43 @@ def sync_board_log(
         }
 
 
+def _extract_tool_rejection(result: Any) -> str | None:
+    """Return a concise rejection reason if a Kanban tool call was blocked/rejected (e.g. calling-mom verify: gate)."""
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        if result.get("ok") is False or result.get("error") or result.get("blocked"):
+            return str(result.get("error") or result.get("message") or result.get("blocked") or "rejected")
+        return None
+    text = str(result).strip()
+    if not text:
+        return None
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                if parsed.get("ok") is False or parsed.get("error") or parsed.get("blocked"):
+                    return str(parsed.get("error") or parsed.get("message") or parsed.get("blocked") or "rejected")
+                return None
+        except ValueError:
+            pass
+    low = text.lower()
+    if any(
+        marker in low
+        for marker in (
+            "blocked by ",
+            "[pre-flight]",
+            "verify failed",
+            "verification failed",
+            "cannot complete",
+            "refused:",
+            "error:",
+        )
+    ):
+        return text
+    return None
+
+
 def on_post_tool_call(
     *,
     tool_name: str = "",
@@ -776,8 +818,6 @@ def on_post_tool_call(
     **_: Any,
 ) -> None:
     """Zero-LLM hook logging worker & reviewer Kanban status transitions with the active run model."""
-    if status == "error":
-        return
     watched = {"kanban_complete", "kanban_request_review", "kanban_request_changes", "kanban_block"}
     if tool_name not in watched:
         return
@@ -799,6 +839,20 @@ def on_post_tool_call(
                 return
             model_label = get_run_model(task_id, task=task, raw_config=raw_cfg)
             a = args or {}
+
+            rejection = _extract_tool_rejection(result)
+            if status == "error" or rejection:
+                reason = rejection or _clean_one_line(str(result or f"{tool_name} failed"), limit=200)
+                record_event(
+                    conn,
+                    task_id=task_id,
+                    event=f"{tool_name}_blocked (mid-run)",
+                    actor=profile,
+                    model=model_label,
+                    summary=f"Blocked/rejected (worker continues): {reason}",
+                    board=board,
+                )
+                return
 
             if tool_name == "kanban_request_changes":
                 event_name = "review_finished [CHANGES_REQUESTED]"
