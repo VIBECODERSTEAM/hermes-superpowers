@@ -165,6 +165,27 @@ def _log_paths(project_dir: Path) -> tuple[Path, Path]:
     return logs_dir / "execution-log.md", logs_dir / "events.jsonl"
 
 
+def _meta_path(project_dir: Path) -> Path:
+    return project_dir / ".superpowers" / "logs" / "meta.json"
+
+
+def _load_log_meta(project_dir: Path) -> dict[str, Any]:
+    mp = _meta_path(project_dir)
+    if not mp.is_file():
+        return {}
+    try:
+        data = json.loads(mp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_log_meta(project_dir: Path, meta: dict[str, Any]) -> None:
+    mp = _meta_path(project_dir)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    mp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
 def format_model_label(model: str | None = None, provider: str | None = None) -> str:
     mod = (model or "").strip()
     prov = (provider or "").strip()
@@ -396,6 +417,7 @@ def collect_board_token_usage(
     tasks: list[Any],
     *,
     reviewer_profile: str = "reviewer",
+    since_ts: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Aggregate real token usage across all execution cards by role/escalation bucket (zero LLM)."""
     bucket_order = [
@@ -445,6 +467,9 @@ def collect_board_token_usage(
         ]
 
         for c in comments:
+            c_ts = float(getattr(c, "created_at", 0) or 0)
+            if since_ts > 0.0 and c_ts < since_ts:
+                continue
             body = (getattr(c, "body", "") or "").strip()
             m_adv = _CM_ADVISOR_RE.match(body)
             if not m_adv:
@@ -490,6 +515,8 @@ def collect_board_token_usage(
             elif kind == "claimed":
                 last_claim_is_review = str(payload.get("source_status") or "").lower() == "review"
             elif kind == "owner_admitted":
+                if since_ts > 0.0 and float(ev_ts) < since_ts:
+                    continue
                 db_str = str(payload.get("db") or "").strip()
                 sid = str(payload.get("session_id") or "").strip()
                 if not (db_str and sid):
@@ -542,11 +569,18 @@ def collect_board_token_usage(
     return rows_out
 
 
-def _format_token_usage_markdown(rows: list[dict[str, Any]]) -> list[str]:
+def _format_token_usage_markdown(rows: list[dict[str, Any]], *, since_ts: float = 0.0) -> list[str]:
+    scope = f"Since {_utc_iso(since_ts)}" if since_ts > 0.0 else "All Plan Cards"
     if not rows or not any(r["count"] > 0 for r in rows):
+        if since_ts > 0.0:
+            return [
+                f"## Token Usage Summary ({scope})",
+                "_Token counter reset — no completed runs recorded since reset yet._",
+                "",
+            ]
         return []
     lines = [
-        "## Token Usage Summary (All Plan Cards)",
+        f"## Token Usage Summary ({scope})",
         "| Role / Bucket | Runs / Calls | Models | Input | Output | Cache Read | Total (In+Out) |",
         "|---|---:|---|---:|---:|---:|---:|",
     ]
@@ -576,6 +610,7 @@ def _render_log_card_body(
     events: list[dict[str, Any]],
     focus_task_id: str | None = None,
     token_rows: list[dict[str, Any]] | None = None,
+    token_since_ts: float = 0.0,
 ) -> str:
     md_path, _ = _log_paths(project_dir)
     log_link = _file_link(md_path)
@@ -625,8 +660,8 @@ def _render_log_card_body(
             lines.append("_No logged steps for this card yet._")
         lines.append("")
 
-    if token_rows:
-        lines.extend(_format_token_usage_markdown(token_rows))
+    if token_rows is not None:
+        lines.extend(_format_token_usage_markdown(token_rows, since_ts=token_since_ts))
 
     lines.append("## Recent Activity Across All Cards")
     recent = list(reversed(events[-15:]))
@@ -761,13 +796,17 @@ def record_event(
             _, jsonl_path = _log_paths(resolved_proj)
             events = _read_events(jsonl_path)
             rev_prof = config.read_calling_mom_routes().get("reviewer_profile") or "reviewer"
-            token_rows = collect_board_token_usage(conn, tasks, reviewer_profile=rev_prof)
+            since_ts = float(_load_log_meta(resolved_proj).get("token_usage_since_ts") or 0.0)
+            token_rows = collect_board_token_usage(
+                conn, tasks, reviewer_profile=rev_prof, since_ts=since_ts
+            )
             body = _render_log_card_body(
                 project_dir=resolved_proj,
                 tasks=tasks,
                 events=events,
                 focus_task_id=task.id if task is not None else None,
                 token_rows=token_rows,
+                token_since_ts=since_ts,
             )
             log_card_id = _find_or_create_log_card(conn, board=board, body=body)
 
@@ -1000,13 +1039,17 @@ def sync_board_log(
                     "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in all_events),
                     encoding="utf-8",
                 )
-        token_rows = collect_board_token_usage(conn, tasks, reviewer_profile=reviewer_prof)
+        since_ts = float(_load_log_meta(resolved_proj).get("token_usage_since_ts") or 0.0)
+        token_rows = collect_board_token_usage(
+            conn, tasks, reviewer_profile=reviewer_prof, since_ts=since_ts
+        )
         body = _render_log_card_body(
             project_dir=resolved_proj,
             tasks=tasks,
             events=all_events,
             focus_task_id=latest_tid,
             token_rows=token_rows,
+            token_since_ts=since_ts,
         )
         log_card_id = _find_or_create_log_card(conn, board=board, body=body)
         return {
@@ -1017,7 +1060,28 @@ def sync_board_log(
             "log_card_id": log_card_id,
             "project_dir": str(resolved_proj),
             "token_usage": token_rows,
+            "token_usage_since_ts": since_ts,
         }
+
+
+def reset_token_usage(
+    *,
+    board: str | None = None,
+    project_dir: str | Path | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Reset the token usage summary window to ``now`` (non-destructive: keeps all DB history)."""
+    if not _hermes.has_kanban_db():
+        return {"ok": False, "error": "Hermes Kanban DB unavailable"}
+    with _hermes.connect_board(board) as conn:
+        resolved_proj = resolve_project_dir(conn, explicit_project_dir=project_dir)
+    if resolved_proj is None:
+        return {"ok": False, "error": "Could not resolve project directory for this board"}
+    ts = float(now_ts if now_ts is not None else time.time())
+    meta = _load_log_meta(resolved_proj)
+    meta["token_usage_since_ts"] = ts
+    _save_log_meta(resolved_proj, meta)
+    return sync_board_log(board=board, project_dir=resolved_proj)
 
 
 def _classify_tool_result(result: Any) -> tuple[str, str]:

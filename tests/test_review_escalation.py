@@ -745,3 +745,11 @@ def test_execution_log_card_renders_token_usage_summary_by_role(fake_hermes_env,
     assert "Superpowers Takeover" in body and "80,000" in body
     assert "Calling Mom Takeover" in body and "90,000" in body
     assert "Calling Mom Advice" in body and "2,000" in body and "150" in body
+
+    # Reset token usage baseline -> prior runs excluded, card shows clean reset
+    reset_ts = fake_hermes_env.db._clock + 10
+    res_reset = activity.reset_token_usage(board="default", project_dir=str(project_dir), now_ts=reset_ts)
+    assert res_reset["ok"] is True
+    body_after = fake_hermes_env.db.get_task(conn, res_reset["log_card_id"]).body or ""
+    assert "Token counter reset" in body_after
+    assert "150,000" not in body_after

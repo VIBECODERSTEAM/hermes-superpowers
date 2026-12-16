@@ -62,6 +62,7 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
     sp_log.add_argument("--board", default=None, help="Kanban board slug (defaults to active board)")
     sp_log.add_argument("--project-dir", default=None, help="Explicit project root directory")
     sp_log.add_argument("--sync", action="store_true", help="Backfill existing board events/comments into execution-log.md and refresh the [execution-log] card")
+    sp_log.add_argument("--reset-tokens", action="store_true", help="Reset the token usage summary counter to now (non-destructive; keeps DB history)")
     sp_log.add_argument("--tail", type=int, default=25, help="Show the last N log entries (default: 25)")
 
 
@@ -736,9 +737,13 @@ def _cmd_log(args: Any | None = None) -> int:
     board = getattr(args, "board", None) if args is not None else None
     project_dir = getattr(args, "project_dir", None) if args is not None else None
     do_sync = bool(getattr(args, "sync", False)) if args is not None else False
+    do_reset_tokens = bool(getattr(args, "reset_tokens", False)) if args is not None else False
     tail_n = max(1, int(getattr(args, "tail", 25) or 25)) if args is not None else 25
 
-    res = activity.sync_board_log(board=board, project_dir=project_dir) if do_sync else None
+    if do_reset_tokens:
+        res = activity.reset_token_usage(board=board, project_dir=project_dir)
+    else:
+        res = activity.sync_board_log(board=board, project_dir=project_dir) if do_sync else None
     if res is None:
         if not _hermes.has_kanban_db():
             print("Hermes Kanban DB unavailable.")
@@ -766,9 +771,11 @@ def _cmd_log(args: Any | None = None) -> int:
     if res.get("events_synced"):
         print(f"Synced events : {res['events_synced']}")
     tok_rows = res.get("token_usage")
-    if tok_rows:
+    if tok_rows is not None:
         print("")
-        for line in activity._format_token_usage_markdown(tok_rows):
+        for line in activity._format_token_usage_markdown(
+            tok_rows, since_ts=float(res.get("token_usage_since_ts") or 0.0)
+        ):
             print(line)
     else:
         print("")
