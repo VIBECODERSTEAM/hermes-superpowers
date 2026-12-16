@@ -427,9 +427,9 @@ def _sync_calling_mom_comments_for_task(
         summary = ""
 
         if body_l.startswith("[pre-flight] hold:"):
-            event_name = "calling_mom_preflight_hold"
+            event_name = "calling_mom_preflight_hold (mid-run)"
             model_label = "(pre-flight)"
-            summary = body.splitlines()[0]
+            summary = f"Mid-run command blocked (worker continues): {body.splitlines()[0]}"
         elif body_l.startswith("[mom answered]"):
             event_name = "calling_mom_answered"
             model_label = "Mom"
@@ -441,9 +441,9 @@ def _sync_calling_mom_comments_for_task(
         else:
             m = _CM_ADVISOR_RE.match(body)
             if m:
-                event_name = "calling_mom_advice"
+                event_name = "calling_mom_advice (mid-run)"
                 model_label = format_model_label(m.group(2), m.group(3))
-                summary = f"[{m.group(1)}] {m.group(4)}"
+                summary = f"Mid-run Mom advice (worker continues): [{m.group(1)}] {m.group(4)}"
 
         if not event_name:
             continue
@@ -670,34 +670,55 @@ def sync_board_log(
                     }
                     if _append_log_entry(resolved_proj, entry):
                         synced += 1
-                elif kind in {"review_requested", "changes_requested", "completed", "blocked", "reclaimed"}:
+                elif kind in {
+                    "review_requested",
+                    "changes_requested",
+                    "completed",
+                    "blocked",
+                    "reclaimed",
+                    "crashed",
+                    "timed_out",
+                    "gave_up",
+                    "spawn_failed",
+                }:
                     if kind == "changes_requested":
+                        ev_name = "review_finished [CHANGES_REQUESTED]"
                         actor = str(payload.get("reviewer") or reviewer_prof)
                         model_str = reviewer_model
                         summ = str(payload.get("reason") or "Changes requested")
                     elif kind == "completed":
                         actor = str(t.assignee or reviewer_prof)
-                        model_str = active_override or (reviewer_model if actor == reviewer_prof else worker_default)
+                        is_rev_done = actor == reviewer_prof or "[review]" in (t.title or "").lower()
+                        ev_name = "review_finished [APPROVED]" if is_rev_done else "worker_finished [OK]"
+                        model_str = reviewer_model if actor == reviewer_prof else (active_override or worker_default)
                         summ = str(payload.get("summary") or t.summary or "Completed")
                     elif kind == "blocked":
+                        ev_name = "worker_finished [BLOCKED]"
                         actor = str(t.assignee or "worker")
                         model_str = active_override or worker_default
                         summ = str(payload.get("reason") or t.block_reason or "Blocked")
+                    elif kind in {"crashed", "timed_out", "gave_up", "spawn_failed"}:
+                        ev_name = f"worker_finished [ERROR: {kind}]"
+                        actor = str(t.assignee or "worker")
+                        model_str = active_override or worker_default
+                        summ = str(payload.get("error") or payload.get("reason") or kind)
                     elif kind == "reclaimed":
+                        ev_name = "worker_reclaimed"
                         actor = str(t.assignee or "dispatcher")
                         model_str = active_override or worker_default
                         summ = str(payload.get("reason") or "Reclaimed")
                     else:
+                        ev_name = "worker_finished [OK -> review]"
                         actor = str(payload.get("implementer") or t.assignee or "worker")
                         model_str = active_override or worker_default
-                        summ = str(payload.get("summary") or "Submitted for review")
+                        summ = str(payload.get("summary") or "Worker finished OK; submitted for review")
                     entry = {
                         "ts": float(ev_ts),
                         "time": _utc_iso(ev_ts),
                         "board": board or "default",
                         "task_id": t.id,
                         "task_title": t.title,
-                        "event": kind,
+                        "event": ev_name,
                         "actor": actor,
                         "model": model_str,
                         "summary": _clean_one_line(summ, limit=220),
@@ -780,25 +801,25 @@ def on_post_tool_call(
             a = args or {}
 
             if tool_name == "kanban_request_changes":
-                event_name = "changes_requested"
+                event_name = "review_finished [CHANGES_REQUESTED]"
                 summary = str(a.get("reason") or a.get("summary") or "Changes requested by reviewer")
             elif tool_name == "kanban_block":
-                event_name = "blocked"
+                event_name = "worker_finished [BLOCKED]"
                 summary = str(a.get("reason") or "Card blocked")
             elif tool_name == "kanban_request_review":
-                event_name = "review_requested"
-                summary = str(a.get("summary") or "Submitted for review")
+                event_name = "worker_finished [OK -> review]"
+                summary = str(a.get("summary") or "Worker finished OK; submitted for review")
             else:
-                # kanban_complete: reviewer approves (completed), worker submits for [review] or completes
+                # kanban_complete: reviewer approves (APPROVED), worker submits for [review] or finishes OK
                 if is_reviewer:
-                    event_name = "review_approved"
+                    event_name = "review_finished [APPROVED]"
                     summary = str(a.get("summary") or "Reviewed and approved")
                 elif "[review]" in (task.title or "").lower() or "[review]" in (task.body or "").lower():
-                    event_name = "review_requested"
-                    summary = str(a.get("summary") or "Implementation complete; routed to review")
+                    event_name = "worker_finished [OK -> review]"
+                    summary = str(a.get("summary") or "Worker finished OK; routed to review")
                 else:
-                    event_name = "completed"
-                    summary = str(a.get("summary") or "Completed")
+                    event_name = "worker_finished [OK]"
+                    summary = str(a.get("summary") or "Worker finished OK")
 
             record_event(
                 conn,

@@ -928,10 +928,10 @@ def test_hooks_log_worker_reviewer_and_escalation_models_automatically(
     text = log_path.read_text(encoding="utf-8")
     assert "worker_started" in text
     assert "deepseek-flash" in text
-    assert "review_requested" in text
+    assert "worker_finished [OK -> review]" in text
     assert "review_started" in text
     assert "gpt-6.3-astra" in text
-    assert "changes_requested" in text
+    assert "review_finished [CHANGES_REQUESTED]" in text
     assert "mom_advice" in text
     assert "openrouter/deepseek/deepseek-v4.1-flash" in text
 
@@ -968,10 +968,10 @@ def test_sync_board_backfills_existing_cards_and_calling_mom_comments(fake_herme
     log_path = Path(out["log_path"])
     assert log_path.is_file()
     text = log_path.read_text(encoding="utf-8")
-    assert "calling_mom_advice" in text
+    assert "calling_mom_advice (mid-run)" in text
     assert "gpt-6.3-astra" in text
-    assert "changes_requested" in text
-    assert "completed" in text
+    assert "review_finished [CHANGES_REQUESTED]" in text
+    assert "review_finished [APPROVED]" in text
 
     out2 = activity.sync_board_log(board="default", project_dir=str(project_dir))
     assert out2["events_synced"] == 0
@@ -995,6 +995,7 @@ def test_sync_board_backfills_claimed_runs_as_worker_started_and_review_started(
         status="running",
     )
     fake_hermes_env.db._record_event(conn, tid, "claimed", {"run_id": 12})
+    fake_hermes_env.db._record_event(conn, tid, "crashed", {"error": "worker process exited 1"})
     fake_hermes_env.db._record_event(conn, tid, "claimed", {"run_id": 13, "source_status": "review"})
 
     out = activity.sync_board_log(board="default", project_dir=str(project_dir))
@@ -1002,5 +1003,6 @@ def test_sync_board_backfills_claimed_runs_as_worker_started_and_review_started(
     text = Path(out["log_path"]).read_text(encoding="utf-8")
     assert "worker_started" in text
     assert "run #12" in text
+    assert "worker_finished [ERROR: crashed]" in text
     assert "review_started" in text
     assert "run #13" in text
