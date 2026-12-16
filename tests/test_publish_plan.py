@@ -70,6 +70,8 @@ def test_shared_worktree_chains_all_tasks_strictly_sequentially_with_independent
         assert tk.workspace_path == str(wt)
         assert "[review]" in tk.title
         assert "verify: pytest" in tk.body
+        assert "## Execution & Review Contract" not in tk.body
+        assert "kanban_show" not in tk.body
 
     # Final Whole-Branch Review enforces independent [crit] [review]
     assert "[crit]" in final_task.title

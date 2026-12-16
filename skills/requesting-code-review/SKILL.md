@@ -9,7 +9,7 @@ Every implementation card and the Final Whole-Branch Review card carry `[review]
 
 ## Context & Verification Efficiency
 
-1. **Read Only Relevant Spec/Plan Sections:** Start with `kanban_show` to inspect the task brief, prior comments, and completion summary. When referencing large Spec, Plan, or Master Plan files, read only the cited sections/line ranges for this card rather than loading entire multi-thousand-line documents.
+1. **Avoid Duplicate Card Reads & Unbounded Diffs:** The current card's brief, prior comments, and handoff summary are already in the initial prompt — do not call `kanban_show` for the current card unless checking fresh state (use `kanban_show(task_id=...)` only for another card). Read only cited line ranges of large Spec/Plan files. Run `git diff --stat <prev_sha>..HEAD` (`--stat` before `--`) first, then inspect changed hunks with `-U3`; avoid `--function-context` on large files.
 2. **Avoid Redundant Full `verify:` Re-Runs:**
    - When `calling-mom` has already stamped a fresh **`verified`** pass on the exact current `HEAD` commit (with clean `git status`), do **not** re-run the entire `verify:` suite just to confirm green — inspect the diff and test assertions directly, and run only fast targeted checks (`git diff --check` or a focused test) if a test looks mocked/weak or the checkout changed.
    - Always run the full verification suite on **`[Final Review]`** or whenever `verify:` is missing, stale, or skipped.

@@ -61,6 +61,7 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert impl_res is not None
     assert "Kanban Implementer" in impl_res["context"]
     assert "test-driven-development" in impl_res["context"]
+    assert "already in the initial prompt" in impl_res["context"].lower()
     assert hook(session_id="w1", user_message="next", is_first_turn=False, platform="cli") is None
 
     monkeypatch.setenv("HERMES_PROFILE", "reviewer")
@@ -71,11 +72,19 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "<prev_sha>..HEAD" in rev_res["context"]
     assert "callers" in rev_res["context"].lower()
     assert "verified" in rev_res["context"].lower()
+    assert "already in the initial prompt" in rev_res["context"].lower()
+    assert "--stat" in rev_res["context"]
+    assert "skill_view(\"superpowers:requesting-code-review\")" not in rev_res["context"]
 
     review_skill = (ROOT / "skills" / "requesting-code-review" / "SKILL.md").read_text(encoding="utf-8")
     assert "<prev_sha>..HEAD" in review_skill
     assert "Trace Compatibility & Callers" in review_skill
     assert "Avoid Redundant Full `verify:` Re-Runs" in review_skill
+
+    plan_skill = (ROOT / "skills" / "writing-plans" / "SKILL.md").read_text(encoding="utf-8")
+    assert "ASD-STE100" in plan_skill
+    kdd_skill = (ROOT / "skills" / "kanban-driven-development" / "SKILL.md").read_text(encoding="utf-8")
+    assert "ASD-STE100" in kdd_skill
 
 
 def test_using_superpowers_slash_invocation_auto_creates_brainstorm_card_once_per_session(

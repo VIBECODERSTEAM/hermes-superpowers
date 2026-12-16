@@ -21,7 +21,7 @@ Call `superpowers_publish_plan` with:
 - `assignee`: regular worker profile name (distinct from `reviewer`)
 - `full_test_command`: full test suite command for Final Whole-Branch Review
 - `brainstorm_task_id`: ID of the special Brainstorming card (auto-completes it to `done` with plan links if still open)
-- `tasks`: ordered task list (`key`, `title`, `brief`, `verify_command`, optional `depends_on`, optional `critical`)
+- `tasks`: ordered task list (`key`, `title`, `brief`, `verify_command`, optional `depends_on`, optional `critical`). Write each new `brief` in concise **ASD-STE100** Simplified Technical English (short active sentences, exact files/interfaces/tests, line-range refs to `PLAN.MD`/`DESIGN.MD`, no repeated global boilerplate).
 
 `superpowers_publish_plan` deterministically creates:
 1. **`Task 1 -> Task 2 -> ... -> Task N`** (`[review]`, `created_by="user"`, `workspace="dir:<worktree>"`, `verify: <cmd>`).

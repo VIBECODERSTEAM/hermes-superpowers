@@ -34,11 +34,13 @@ Keep both files updated as you refine design and plan details together in chat (
 [Up to 5 high-risk failure modes or edge cases implied by the spec; pin each with a test in the owning task.]
 ```
 
-## Task Right-Sizing for Hermes Kanban Cards
+## Task Right-Sizing & Compact Card Writing (ASD-STE100)
 
 Each task becomes **one sequential Kanban implementation card** running inside the plan's shared git worktree (`dir:<worktree_path>`):
 - Size each task so it carries its own RED -> GREEN test cycle and merits an independent `[review]` pass.
-- Include exact **Files**, **Interfaces** (Consumes / Produces signatures), concrete **Steps**, and one explicit **`verify_command`** whose executable is in `calling_mom.verify.allow` (e.g., `pytest tests/test_foo.py -q`, `npm test`, `go test ./...`).
+- Write **new** card briefs in **Simplified Technical English (ASD-STE100)**: use short active-voice sentences, plain technical verbs, and zero filler prose.
+- Keep each card small without losing technical precision: include exact **Files**, **Interfaces** (Consumes / Produces signatures), **Tests**, and one explicit **`verify_command`** whose executable is in `calling_mom.verify.allow` (e.g., `pytest tests/test_foo.py -q`, `npm test`, `go test ./...`).
+- Cite exact section headings or line ranges in `PLAN.MD` / `DESIGN.MD` instead of pasting multi-kilobyte spec excerpts or repeating global constraints and workflow boilerplate in every card.
 - Recall relevant conventions from Mnemosyne before finalizing module/test structure.
 
 ## Self-Review Checklist

@@ -126,7 +126,14 @@ PUBLISH_PLAN_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "key": {"type": "string"},
                     "title": {"type": "string"},
-                    "brief": {"type": "string"},
+                    "brief": {
+                        "type": "string",
+                        "description": (
+                            "Compact task brief in Simplified Technical English (ASD-STE100): short active sentences, "
+                            "exact file paths, interfaces, tests, and line-range links to PLAN.MD/DESIGN.MD. "
+                            "Do not repeat global boilerplate already in DESIGN.MD or worker bootstrap."
+                        ),
+                    },
                     "verify_command": {"type": "string"},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "workspace": {"type": "string"},
@@ -915,12 +922,6 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                     "",
                     "## Requirements & Steps",
                     node["brief"],
-                    "",
-                    "## Execution & Review Contract",
-                    "1. Read all card comments first (`kanban_show`) — check for reviewer findings, Mom advice, or Olymp advice.",
-                    "2. Recall relevant project conventions from Mnemosyne if available (store only durable architectural lessons, never routine task logs).",
-                    "3. Follow strict TDD (`RED -> watch fail -> minimal GREEN -> watch pass`) and commit cleanly to this worktree's branch.",
-                    "4. Call `kanban_complete` with commit hashes and test output summary (`calling-mom` will run `verify:` and route to the independent reviewer profile).",
                 ])
                 if node["verify_command"]:
                     body_lines.extend(["", f"verify: {node['verify_command']}"])

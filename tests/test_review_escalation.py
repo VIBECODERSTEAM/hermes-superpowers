@@ -837,3 +837,85 @@ def test_reviewer_pre_llm_clears_leftover_model_override_and_reclaims_for_own_mo
     assert isinstance(verdict, dict)
     assert verdict.get("action") == "block"
     assert fake_hermes_env.db.get_task(conn, tid).model_override is None
+
+
+def test_on_tool_result_compacts_kanban_show_for_current_and_other_cards(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import json
+    import escalation
+
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:v1] [Task 1/2] 01 Card [review]")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "99")
+
+    big_body = "# Task Brief\n" + ("Requirement details. " * 400)
+    big_comments = [
+        {"id": 1, "author": "reviewer", "body": "Changes requested on abc1234: fix wallet.py:42", "created_at": 100},
+        {"id": 2, "author": "coder", "body": "Fixed in def5678", "created_at": 200},
+    ]
+    noisy_events = [
+        {"id": i, "kind": "heartbeat", "payload": {"pid": 1234}, "created_at": 10 + i}
+        for i in range(1, 20)
+    ] + [
+        {"id": 21, "kind": "owner_admitted", "payload": {"session_id": "local-xyz", "db": "/tmp/state.db"}, "created_at": 50},
+        {"id": 22, "kind": "worker_result", "payload": {"pid": 1234, "exit_code": 0, "last_output": "LOG " * 1000}, "created_at": 60},
+        {"id": 23, "kind": "review_requested", "payload": {"summary": "Ready for review"}, "created_at": 70},
+        {"id": 24, "kind": "changes_requested", "payload": {"reason": "Fix wallet.py:42"}, "created_at": 80},
+    ]
+    raw_current = json.dumps({
+        "task": {"id": tid, "title": "[Task 1/2] 01 Card [review]", "status": "review", "body": big_body},
+        "parents": [],
+        "unsatisfied_parents": [],
+        "children": ["t_child"],
+        "comments": big_comments,
+        "events": noisy_events,
+        "runs": [
+            {"id": 1, "profile": "coder", "outcome": "failed", "error": "TRACE " * 500, "summary": None},
+            {"id": 2, "profile": "coder", "outcome": "review_requested", "error": None, "summary": "Committed def5678"},
+        ],
+        "worker_context": big_body + "\n" + json.dumps(big_comments),
+    })
+
+    # Case A: Current card (args={}) strips worker_context, noisy events, AND duplicated task.body
+    out_current = escalation.on_tool_result(
+        mock_ctx, tool_name="kanban_show", args={}, result=raw_current, status="ok"
+    )
+    assert out_current is not None
+    parsed = json.loads(out_current)
+    assert "worker_context" not in parsed
+    assert parsed["task"]["body"] != big_body
+    assert "initial" in parsed["task"]["body"].lower()
+    assert parsed["comments"] == big_comments
+    ev_kinds = [e["kind"] for e in parsed["events"]]
+    assert "heartbeat" not in ev_kinds
+    assert "owner_admitted" not in ev_kinds
+    assert "worker_result" not in ev_kinds
+    assert "review_requested" in ev_kinds and "changes_requested" in ev_kinds
+    assert parsed["runs"][-1]["summary"] == "Committed def5678"
+    assert len(parsed["runs"][0]["error"]) <= 420
+    assert len(out_current) < len(raw_current) * 0.3
+
+    # Case B: Another card (e.g. child card) strips worker_context & noisy events, but KEEPS task.body!
+    other_body = "# Child Task Brief\nOwns Card 6 settlement scope."
+    raw_other = json.dumps({
+        "task": {"id": "t_child", "title": "[Task 2/2] 02 Child [review]", "status": "todo", "body": other_body},
+        "parents": [tid],
+        "unsatisfied_parents": [],
+        "children": [],
+        "comments": [],
+        "events": noisy_events,
+        "runs": [],
+        "worker_context": other_body + "\n" + ("EXTRA " * 400),
+    })
+    out_other = escalation.on_tool_result(
+        mock_ctx, tool_name="kanban_show", args={"task_id": "t_child"}, result=raw_other, status="ok"
+    )
+    assert out_other is not None
+    parsed_other = json.loads(out_other)
+    assert "worker_context" not in parsed_other
+    assert parsed_other["task"]["body"] == other_body
+    assert all(e["kind"] not in {"heartbeat", "owner_admitted", "worker_result"} for e in parsed_other["events"])
+    assert len(out_other) < len(raw_other) * 0.4

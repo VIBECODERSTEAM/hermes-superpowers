@@ -22,6 +22,7 @@ rejections (``changes_requested``) with zero extra LLM calls:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -617,6 +618,101 @@ def on_pre_tool(
     return None
 
 
+_COMPACT_EVENT_KINDS = frozenset({
+    "claimed",
+    "review_requested",
+    "changes_requested",
+    "model_override_set",
+    "blocked",
+    "unblocked",
+    "completed",
+    "reclaimed",
+    "spawn_failed",
+    "crashed",
+    "timed_out",
+})
+_MAX_COMPACT_EVENTS = 12
+_MAX_RUN_ERROR_CHARS = 400
+
+
+def _compact_kanban_show_result(
+    result: str,
+    *,
+    args: dict | None,
+    current_task_id: str,
+) -> str:
+    """Strip duplicate worker_context, noisy heartbeats/logs, and duplicated current-card body from kanban_show."""
+    if not result or not result.lstrip().startswith("{"):
+        return result
+    try:
+        data = json.loads(result)
+    except Exception:
+        return result
+    if not isinstance(data, dict) or "task" not in data:
+        return result
+
+    changed = False
+    if "worker_context" in data:
+        data.pop("worker_context", None)
+        changed = True
+
+    req_id = str((args or {}).get("task_id") or "").strip()
+    task_obj = data.get("task")
+    shown_id = str(task_obj.get("id") or "").strip() if isinstance(task_obj, dict) else ""
+    is_current_card = bool(
+        current_task_id
+        and (not req_id or req_id == current_task_id)
+        and (not shown_id or shown_id == current_task_id)
+    )
+    if is_current_card and isinstance(task_obj, dict) and task_obj.get("body"):
+        task_obj = dict(task_obj)
+        task_obj["body"] = "[already in initial task prompt above]"
+        data["task"] = task_obj
+        changed = True
+
+    events = data.get("events")
+    if isinstance(events, list):
+        compact_events: list[Any] = []
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            if str(ev.get("kind") or "").strip() not in _COMPACT_EVENT_KINDS:
+                changed = True
+                continue
+            ev_copy = dict(ev)
+            payload = ev_copy.get("payload")
+            if isinstance(payload, dict) and "last_output" in payload:
+                p_copy = dict(payload)
+                p_copy.pop("last_output", None)
+                ev_copy["payload"] = p_copy
+                changed = True
+            compact_events.append(ev_copy)
+        if len(compact_events) > _MAX_COMPACT_EVENTS:
+            compact_events = compact_events[-_MAX_COMPACT_EVENTS:]
+            changed = True
+        if len(compact_events) != len(events):
+            changed = True
+        data["events"] = compact_events
+
+    runs = data.get("runs")
+    if isinstance(runs, list):
+        new_runs: list[Any] = []
+        for r in runs:
+            if isinstance(r, dict) and isinstance(r.get("error"), str) and len(r["error"]) > _MAX_RUN_ERROR_CHARS:
+                r_copy = dict(r)
+                r_copy["error"] = r["error"][:_MAX_RUN_ERROR_CHARS] + " ...[trimmed]"
+                new_runs.append(r_copy)
+                changed = True
+            else:
+                new_runs.append(r)
+        if changed:
+            data["runs"] = new_runs
+
+    if not changed:
+        return result
+    return json.dumps(data, ensure_ascii=False)
+
+
 def on_tool_result(
     ctx: Any,
     tool_name: str = "",
@@ -625,27 +721,30 @@ def on_tool_result(
     status: str | None = None,
     **_: Any,
 ) -> str | None:
-    """Append a one-shot nudge on Mom's first ``kanban_show`` after a Mom review failure to use native ``second_opinion``."""
+    """Compact bloated ``kanban_show`` payloads and append the one-shot post-Mom ``second_opinion`` nudge."""
     if tool_name != "kanban_show" or not isinstance(result, str) or status == "error":
         return None
     task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    compacted = _compact_kanban_show_result(result, args=args, current_task_id=task_id)
+    out: str | None = compacted if compacted != result else None
+
     if not task_id or not _hermes.has_kanban_db():
-        return None
+        return out
     run_id = os.environ.get("HERMES_KANBAN_RUN_ID", "1")
     if (task_id, run_id) in _nudged_runs:
-        return None
+        return out
     board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
     try:
         raw_cfg = _hermes.load_config()
         routes = config.resolve_effective_mom_routes(raw_cfg)
         if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
-            return None
+            return out
         with _hermes.connect_board(board) as conn:
             task = _hermes.get_task(conn, task_id)
             if task is None or _is_protected_card(task, routes):
-                return None
+                return out
             if not routes["mom_model"] or task.model_override != routes["mom_model"]:
-                return None
+                return out
             comments = _hermes.list_comments(conn, task_id)
             events = _hermes.list_events(conn, task_id)
             info = analyze_card_reviews(
@@ -659,7 +758,7 @@ def on_tool_result(
                     "with the unresolved review conflict so architectural/Olymp advisory guidance "
                     "can be recorded on the card."
                 )
-                return result + nudge
+                return compacted + nudge
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: on_tool_result failed for %s: %s", task_id, exc)
-    return None
+    return out
