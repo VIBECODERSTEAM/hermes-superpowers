@@ -276,6 +276,18 @@ def _append_log_entry(project_dir: Path, entry: dict[str, Any]) -> bool:
             existing = _read_events(jsonl_path)
             if any(r.get("dedupe_key") == dedupe_key for r in existing):
                 return False
+            # Also avoid duplicating a live-logged event with the same (task_id, event) within +-30s
+            ev_ts = float(entry.get("ts") or 0.0)
+            ev_tid = entry.get("task_id") or ""
+            ev_name = entry.get("event") or ""
+            if ev_tid and ev_name and ev_ts > 0.0:
+                if any(
+                    r.get("task_id") == ev_tid
+                    and r.get("event") == ev_name
+                    and abs(float(r.get("ts") or 0.0) - ev_ts) <= 30.0
+                    for r in existing
+                ):
+                    return False
 
         with jsonl_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -1239,5 +1251,19 @@ def on_post_tool_call(
                 summary=summary,
                 board=board,
             )
+
+            # Keep reviewer isolated on its own profile model: clear worker override on review handoff,
+            # and restore it when reviewer requests changes so the worker retains Mom/Terra takeover.
+            try:
+                try:
+                    from . import escalation as _esc
+                except ImportError:
+                    import escalation as _esc
+                if event_name == "worker_finished [OK -> review]" and not is_reviewer:
+                    _esc.clear_model_override_for_review(conn, task_id)
+                elif tool_name == "kanban_request_changes" and is_reviewer:
+                    _esc.restore_worker_model_override_after_review(conn, task_id)
+            except Exception as exc:
+                logger.warning("superpowers: reviewer model_override handoff failed for %s: %s", task_id, exc)
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: activity.on_post_tool_call failed for %s: %s", task_id, exc)

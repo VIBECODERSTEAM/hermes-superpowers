@@ -149,18 +149,27 @@ def analyze_card_reviews(
     latest_rev_id = int(latest_rev.id) if latest_rev is not None else None
     latest_rev_ts = int(latest_rev.created_at) if latest_rev is not None else 0
 
-    # Locate when Mom model override was pinned (either by superpowers or calling-mom)
+    # Locate when Mom model override was originally pinned after the last human reset
+    # (using the FIRST pin after reset so temporary clear/restore around independent reviews
+    # never loses Mom's rejection count!)
     mom_pin_event_id = 0
     mom_pin_ts = 0
     if mom_model and getattr(task, "model_override", None) == mom_model:
         pin_events = [
             ev for ev in events
             if ev.kind == "model_override_set"
+            and int(ev.id) > reset_event_id
             and (ev.payload or {}).get("model") == mom_model
         ]
+        if not pin_events:
+            pin_events = [
+                ev for ev in events
+                if ev.kind == "model_override_set"
+                and (ev.payload or {}).get("model") == mom_model
+            ]
         if pin_events:
-            mom_pin_event_id = int(pin_events[-1].id)
-            mom_pin_ts = int(pin_events[-1].created_at)
+            mom_pin_event_id = int(pin_events[0].id)
+            mom_pin_ts = int(pin_events[0].created_at)
 
     mom_rejects = []
     if mom_model and getattr(task, "model_override", None) == mom_model:
@@ -357,6 +366,66 @@ def on_task_claimed(ctx: Any, task_id: str | None = None, board: str | None = No
             process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: on_task_claimed failed for %s: %s", task_id, exc)
+
+
+def clear_model_override_for_review(conn: Any, task_id: str) -> bool:
+    """Clear any active worker ``model_override`` when handing off to ``reviewer`` so reviewer uses its own model."""
+    task = _hermes.get_task(conn, task_id)
+    if task is None or not getattr(task, "model_override", None):
+        return False
+    return _hermes.set_model_override(conn, task_id, None)
+
+
+def restore_worker_model_override_after_review(conn: Any, task_id: str) -> bool:
+    """Restore the worker's pre-review ``model_override`` if it was cleared for independent review."""
+    task = _hermes.get_task(conn, task_id)
+    if task is None or getattr(task, "model_override", None):
+        return False
+    events = _hermes.list_events(conn, task_id)
+    mod_events = [ev for ev in events if ev.kind == "model_override_set"]
+    if len(mod_events) < 2:
+        return False
+    latest = mod_events[-1]
+    if (latest.payload or {}).get("model"):
+        return False
+    prev = mod_events[-2]
+    prev_model = (prev.payload or {}).get("model")
+    prev_provider = (prev.payload or {}).get("provider")
+    if not prev_model:
+        return False
+    return _hermes.set_model_override(conn, task_id, str(prev_model), provider=prev_provider)
+
+
+def check_reviewer_pre_llm(
+    *,
+    task_id: str,
+    board: str | None = None,
+) -> dict[str, str] | None:
+    """Ensure the independent reviewer always runs on its own profile model, never a card's worker model_override."""
+    if not task_id or not _hermes.has_kanban_db():
+        return None
+    try:
+        with _hermes.connect_board(board) as conn:
+            task = _hermes.get_task(conn, task_id)
+            if task is None or not getattr(task, "model_override", None):
+                return None
+            old_mod = task.model_override
+            _hermes.set_model_override(conn, task_id, None)
+            _hermes.reclaim_task_self(
+                conn,
+                task_id,
+                reason=f"Cleared worker model_override ({old_mod}) so independent reviewer runs on its own model",
+            )
+            return {
+                "action": "block",
+                "message": (
+                    f"Superpowers cleared worker model_override ({old_mod}) on this review card "
+                    "and re-queued it so the reviewer runs on its own configured model."
+                ),
+            }
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: check_reviewer_pre_llm failed for %s: %s", task_id, exc)
+    return None
 
 
 def check_worker_pre_llm(

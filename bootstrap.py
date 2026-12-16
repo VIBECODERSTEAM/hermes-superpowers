@@ -242,6 +242,11 @@ def make_pre_llm_hook(skills_dir: str, *, ctx: Any = None):
             if veto is not None:
                 return veto
 
+        if role == "reviewer" and is_first_turn and task_id:
+            veto = escalation.check_reviewer_pre_llm(task_id=task_id, board=board)
+            if veto is not None:
+                return veto
+
         if role in {"implementer", "reviewer"}:
             if is_first_turn and task_id and _hermes.has_kanban_db():
                 try:

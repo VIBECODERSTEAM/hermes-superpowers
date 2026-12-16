@@ -754,3 +754,86 @@ def test_execution_log_card_renders_token_usage_summary_by_role(fake_hermes_env,
     body_after = fake_hermes_env.db.get_task(conn, res_reset["log_card_id"]).body or ""
     assert "Token counter reset" in body_after
     assert "150,000" not in body_after
+
+
+
+def test_review_handoff_clears_model_override_for_reviewer_and_restores_on_changes_requested(
+    fake_hermes_env, mock_ctx, tmp_path, monkeypatch
+):
+    import activity
+    import escalation
+
+    fake_hermes_env.config["superpowers"]["mom"] = {"provider": "openai-codex", "model": "gpt-6.1-terra"}
+    fake_hermes_env.config["superpowers"]["mom_failures_after_advice_before_human"] = 1
+
+    project_dir = tmp_path / "rev_iso"
+    worktree_dir = tmp_path / "rev_iso.worktrees" / "v1"
+    project_dir.mkdir()
+    worktree_dir.mkdir(parents=True)
+    conn, tid = _make_plan_card_for_log(
+        fake_hermes_env,
+        title="[plan:v1] [Task 1/1] 01 Cashin [review]",
+        project_dir=project_dir,
+        worktree_dir=worktree_dir,
+        status="running",
+    )
+
+    # 2 failed reviews -> Superpowers pins Terra takeover
+    fake_hermes_env.db.request_changes(conn, tid, reason="Fail 1")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Fail 2")
+    res_esc = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res_esc["action"] == "escalated_to_mom"
+    assert fake_hermes_env.db.get_task(conn, tid).model_override == "gpt-6.1-terra"
+
+    # Terra finishes and calling-mom hands card off to reviewer -> model_override MUST be cleared so reviewer uses its own model!
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    activity.on_post_tool_call(
+        tool_name="kanban_complete",
+        args={"task_id": tid, "summary": "Terra fix ready"},
+        result='{"blocked": "This card is marked for review. Your result was handed to the reviewer profile \'reviewer\' (kanban_request_review)."}',
+        status="error",
+    )
+    assert fake_hermes_env.db.get_task(conn, tid).model_override is None
+
+    # Reviewer rejects -> pre-review Terra override is restored AND mom_rejections counts this rejection (= 1)!
+    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
+    fake_hermes_env.db.request_changes(conn, tid, reason="Still has edge case")
+    activity.on_post_tool_call(
+        tool_name="kanban_request_changes",
+        args={"task_id": tid, "reason": "Still has edge case"},
+        result='{"ok": true}',
+        status="ok",
+    )
+    task_after = fake_hermes_env.db.get_task(conn, tid)
+    assert task_after.model_override == "gpt-6.1-terra"
+    assert task_after.provider_override == "openai-codex"
+
+    # With mom_failures_after_advice_before_human=1, next escalation check blocks immediately for human!
+    res_final = escalation.process_card_escalation(mock_ctx, conn, tid, board="default")
+    assert res_final["action"] == "blocked_for_human"
+    assert fake_hermes_env.db.get_task(conn, tid).status == "blocked"
+
+
+def test_reviewer_pre_llm_clears_leftover_model_override_and_reclaims_for_own_model(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import bootstrap
+
+    conn, tid = _create_impl_card(fake_hermes_env, title="[plan:v1] [Task 1/1] 01 Review [review]")
+    # Simulate a leftover model_override (e.g. from manual set-model or calling-mom) when reviewer spawns
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.1-terra", provider="openai-codex")
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid,))
+    conn.commit()
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
+
+    skills_dir = str(Path(__file__).resolve().parent.parent / "skills")
+    hook = bootstrap.make_pre_llm_hook(skills_dir, ctx=mock_ctx)
+    verdict = hook(session_id="rev-run-1", is_first_turn=True, model="gpt-6.1-terra")
+    assert isinstance(verdict, dict)
+    assert verdict.get("action") == "block"
+    assert fake_hermes_env.db.get_task(conn, tid).model_override is None
