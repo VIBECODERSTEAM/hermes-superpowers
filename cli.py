@@ -50,6 +50,12 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         help="Failed reviews on Mom after advisory before pausing for human (default: 2)",
     )
     sp_setup.add_argument(
+        "--deepseek-offpeak-only",
+        choices=["on", "off", "true", "false"],
+        default=None,
+        help="Defer next DeepSeek worker card during peak hours (Mon-Fri 01:00-04:00 & 06:00-10:00 UTC) on reviewer exit (default: off)",
+    )
+    sp_setup.add_argument(
         "--non-interactive",
         action="store_true",
         help="Apply flags without interactive prompts",
@@ -94,6 +100,9 @@ def _cmd_status() -> int:
     print(
         f"  Review escalation  : {sp['worker_review_failures_before_mom']} worker fails -> Mom takeover; "
         f"{sp['mom_failures_after_advice_before_human']} Mom fails after advice -> human pause"
+    )
+    print(
+        f"  DeepSeek off-peak  : {'on (Mon-Fri 01-04 & 06-10 UTC peak)' if sp['deepseek_offpeak_only'] else 'off'}"
     )
     skills_dir = _skills_root()
     if (skills_dir / "using-superpowers" / "SKILL.md").is_file():
@@ -348,6 +357,7 @@ def _has_explicit_flags(args: Any) -> bool:
         "mom",
         "worker_fails_before_mom",
         "mom_fails_before_human",
+        "deepseek_offpeak_only",
     )
     return any(getattr(args, a, None) is not None for a in flag_attrs)
 
@@ -666,6 +676,11 @@ def run_setup(
                 minimum=1,
                 ask=ask,
             )
+            sp_updates["deepseek_offpeak_only"] = _prompt_bool(
+                "Defer next DeepSeek worker card during peak hours (Mon-Fri 01-04 & 06-10 UTC)",
+                bool(sp_cur["deepseek_offpeak_only"]),
+                ask=ask,
+            )
 
         elif args is not None and _has_explicit_flags(args):
             if args.mom is not None:
@@ -682,6 +697,8 @@ def run_setup(
                 if args.mom_fails_before_human < 1:
                     raise ValueError("--mom-fails-before-human must be >= 1")
                 sp_updates["mom_failures_after_advice_before_human"] = int(args.mom_fails_before_human)
+            if getattr(args, "deepseek_offpeak_only", None) is not None:
+                sp_updates["deepseek_offpeak_only"] = str(args.deepseek_offpeak_only).strip().lower() in {"on", "true"}
 
     except SetupCancelled:
         say("\nSetup cancelled; no changes written.")

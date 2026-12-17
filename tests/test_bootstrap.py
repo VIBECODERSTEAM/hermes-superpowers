@@ -265,7 +265,8 @@ def test_cli_setup_interactive_wizard_picks_mom_takeover_and_thresholds(fake_her
     # 2. Mom takeover model: 1 (claude-sonnet-5)
     # 3. worker_review_failures_before_mom: "3"
     # 4. mom_failures_after_advice_before_human: "4"
-    answers = iter(["2", "1", "3", "4"])
+    # 5. deepseek_offpeak_only: "y"
+    answers = iter(["2", "1", "3", "4", "y"])
     spoken: list[str] = []
 
     parser = argparse.ArgumentParser()
@@ -292,6 +293,7 @@ def test_cli_setup_interactive_wizard_picks_mom_takeover_and_thresholds(fake_her
     assert "brainstorming_dir" not in sp
     assert sp["worker_review_failures_before_mom"] == 3
     assert sp["mom_failures_after_advice_before_human"] == 4
+    assert sp["deepseek_offpeak_only"] is True
 
 
 def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively(fake_hermes_env):
@@ -306,6 +308,7 @@ def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively
         "--mom", "anthropic/claude-sonnet-5",
         "--worker-fails-before-mom", "2",
         "--mom-fails-before-human", "3",
+        "--deepseek-offpeak-only", "on",
         "--non-interactive",
     ])
     rc = cli.handle_cli(args)
@@ -317,6 +320,11 @@ def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively
     assert "brainstorming_dir" not in sp
     assert sp["worker_review_failures_before_mom"] == 2
     assert sp["mom_failures_after_advice_before_human"] == 3
+    assert sp["deepseek_offpeak_only"] is True
+
+    args_off = parser.parse_args(["setup", "--deepseek-offpeak-only", "off", "--non-interactive"])
+    assert cli.handle_cli(args_off) == 0
+    assert fake_hermes_env.config["superpowers"]["deepseek_offpeak_only"] is False
 
 
 def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fake_hermes_env, monkeypatch):
@@ -352,8 +360,8 @@ def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fak
     # 0. Profile selector: "2" -> coder ONLY
     # 1. Mom provider: "2" (anthropic)
     # 2. Mom model: "1" (claude-sonnet-5)
-    # 3-4. Optional threshold settings (press Enter to keep defaults)
-    answers = iter(["2", "2", "1", "", ""])
+    # 3-5. Optional threshold & off-peak settings (press Enter to keep defaults)
+    answers = iter(["2", "2", "1", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     # Multi-profile --profiles flag must no longer exist
@@ -399,7 +407,7 @@ def test_cli_setup_with_explicit_p_skips_profile_selector(fake_hermes_env, monke
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # Starts directly at Mom provider (no profile selector prompt!)
-    answers = iter(["1", "1", "", ""])
+    answers = iter(["1", "1", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -464,7 +472,7 @@ def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # No extra prompt for creating reviewer — just recommendations!
-    answers = iter(["1", "1", "", ""])
+    answers = iter(["1", "1", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -520,7 +528,7 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "", ""])
+    answers = iter(["1", "1", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -567,7 +575,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "", ""])
+    answers = iter(["1", "1", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -582,7 +590,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     # Case B: calling-mom NOT installed on coder
     installed_by_profile["coder"] = {"superpowers"}
     spoken_b: list[str] = []
-    answers_b = iter(["1", "1", "", ""])
+    answers_b = iter(["1", "1", "", "", ""])
     rc_b = cli.run_setup(args, ask=lambda _p="": next(answers_b), say=spoken_b.append, interactive=True)
     assert rc_b == 0
     out_b = "\n".join(spoken_b)
