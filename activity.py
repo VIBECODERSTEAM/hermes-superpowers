@@ -1263,6 +1263,9 @@ def on_post_tool_call(
                     _esc.clear_model_override_for_review(conn, task_id)
                 elif tool_name == "kanban_request_changes" and is_reviewer:
                     _esc.restore_worker_model_override_after_review(conn, task_id)
+                    _esc.defer_deepseek_card_after_review(conn, task_id, approved=False, board=board)
+                elif tool_name == "kanban_complete" and is_reviewer:
+                    _esc.defer_deepseek_card_after_review(conn, task_id, approved=True, board=board)
             except Exception as exc:
                 logger.warning("superpowers: reviewer model_override handoff failed for %s: %s", task_id, exc)
     except Exception as exc:  # pragma: no cover - hook must fail open

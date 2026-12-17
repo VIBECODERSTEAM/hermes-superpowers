@@ -22,6 +22,7 @@ rejections (``changes_requested``) with zero extra LLM calls:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -375,6 +376,103 @@ def clear_model_override_for_review(conn: Any, task_id: str) -> bool:
     if task is None or not getattr(task, "model_override", None):
         return False
     return _hermes.set_model_override(conn, task_id, None)
+
+
+_DEEPSEEK_PEAK_WINDOWS_UTC: tuple[tuple[int, int], ...] = ((1, 4), (6, 10))
+
+
+def deepseek_next_offpeak_utc(now: datetime | None = None) -> str | None:
+    """Return ISO-8601 UTC off-peak resume timestamp if ``now`` falls in DeepSeek peak hours, else None.
+
+    Matches bmtrnavsky/deepseek-whale: Mon-Fri 01:00-04:00 UTC and 06:00-10:00 UTC are peak;
+    all other weekday hours and weekends are off-peak.
+    """
+    dt = (now if now is not None else datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if dt.weekday() >= 5:
+        return None
+    for start_h, end_h in _DEEPSEEK_PEAK_WINDOWS_UTC:
+        if start_h <= dt.hour < end_h:
+            return dt.replace(hour=end_h, minute=0, second=0, microsecond=0).isoformat()
+    return None
+
+
+def _is_deepseek_route(provider: str | None, model: str | None) -> bool:
+    p = str(provider or "").strip().lower()
+    m = str(model or "").strip().lower()
+    return p == "deepseek" or "deepseek" in m
+
+
+def defer_deepseek_card_after_review(
+    conn: Any,
+    task_id: str,
+    *,
+    approved: bool,
+    board: str | None = None,
+    now: datetime | None = None,
+) -> list[str]:
+    """On reviewer exit during DeepSeek peak hours, park the single next DeepSeek worker card in ``scheduled``.
+
+    - ``approved=False`` (changes_requested): checks the current card only; skips if Mom-overridden or
+      about to escalate to a non-DeepSeek Mom model.
+    - ``approved=True`` (completed): checks direct child card(s) only; skips protected or non-DeepSeek cards.
+    - Never interrupts running cards and never delays non-DeepSeek or opt-out profiles.
+    """
+    until_iso = deepseek_next_offpeak_utc(now)
+    if not until_iso:
+        return []
+
+    candidates = _hermes.child_ids(conn, task_id) if approved else [task_id]
+    deferred: list[str] = []
+    for cid in candidates:
+        target = _hermes.get_task(conn, cid)
+        if target is None or getattr(target, "status", None) not in {"ready", "todo"}:
+            continue
+        assignee = str(getattr(target, "assignee", "") or "").strip()
+        if not assignee:
+            continue
+        assignee_cfg = _hermes.load_profile_config(assignee)
+        sp_cfg = config.load_superpowers_config(assignee_cfg)
+        if not sp_cfg.get("deepseek_offpeak_only"):
+            continue
+        routes = config.resolve_effective_mom_routes(assignee_cfg)
+        if _is_protected_card(target, routes):
+            continue
+
+        if getattr(target, "model_override", None):
+            if not _is_deepseek_route(getattr(target, "provider_override", None), target.model_override):
+                continue
+        else:
+            m_cfg = assignee_cfg.get("model") if isinstance(assignee_cfg, dict) else None
+            def_prov = m_cfg.get("provider") if isinstance(m_cfg, dict) else ""
+            def_mod = (m_cfg.get("default") or m_cfg.get("model")) if isinstance(m_cfg, dict) else ""
+            if not _is_deepseek_route(def_prov, def_mod):
+                continue
+            if not approved and routes["mom_model"] and not _is_deepseek_route(routes["mom_provider"], routes["mom_model"]):
+                comments = _hermes.list_comments(conn, cid)
+                events = _hermes.list_events(conn, cid)
+                info = analyze_card_reviews(
+                    target, comments, events, mom_model=routes["mom_model"], reviewer_profile=routes["reviewer_profile"]
+                )
+                if info["active_rejections"] >= int(sp_cfg["worker_review_failures_before_mom"]):
+                    continue
+
+        reason = f"DeepSeek peak hours — auto-resumes at {until_iso} (off-peak)"
+        if _hermes.schedule_task(conn, cid, until=until_iso, reason=reason):
+            activity.record_event(
+                conn,
+                task_id=cid,
+                event="peak_hours_deferred",
+                actor="superpowers",
+                model=activity.format_model_label(
+                    getattr(target, "model_override", None) or ((assignee_cfg.get("model") or {}).get("default") or ""),
+                    getattr(target, "provider_override", None) or ((assignee_cfg.get("model") or {}).get("provider") or ""),
+                ),
+                summary=reason,
+                board=board,
+                dedupe_key=f"sp_peak_defer:{board or 'default'}:{cid}:{until_iso}",
+            )
+            deferred.append(cid)
+    return deferred
 
 
 def restore_worker_model_override_after_review(conn: Any, task_id: str) -> bool:

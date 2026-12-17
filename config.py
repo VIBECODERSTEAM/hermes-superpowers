@@ -8,6 +8,7 @@ DEFAULTS: dict[str, Any] = {
     "mom": {"provider": "", "model": ""},
     "worker_review_failures_before_mom": 2,
     "mom_failures_after_advice_before_human": 2,
+    "deepseek_offpeak_only": False,
 }
 
 _DEFAULT_VERIFY_ALLOW = [

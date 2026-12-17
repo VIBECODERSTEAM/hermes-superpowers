@@ -397,6 +397,33 @@ class FakeKanbanModule:
         ).fetchall()
         return [r["parent_id"] for r in rows]
 
+    def child_ids(self, conn: sqlite3.Connection, task_id: str) -> list[str]:
+        rows = conn.execute(
+            "SELECT child_id FROM task_links WHERE parent_id = ? ORDER BY child_id ASC",
+            (task_id,),
+        ).fetchall()
+        return [r["child_id"] for r in rows]
+
+    def schedule_task(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        *,
+        reason: Optional[str] = None,
+        until: Optional[str] = None,
+        **kwargs: Any,
+    ) -> bool:
+        task = self.get_task(conn, task_id)
+        if task is None or task.status not in {"todo", "ready", "running", "blocked"}:
+            return False
+        conn.execute(
+            "UPDATE tasks SET status = 'scheduled', block_reason = ?, updated_at = ? WHERE id = ?",
+            (reason, self._now(), task_id),
+        )
+        conn.commit()
+        self._record_event(conn, task_id, "scheduled", {"reason": reason or "", "until": until or ""})
+        return True
+
     def add_comment(self, conn: sqlite3.Connection, task_id: str, author: str, body: str) -> int:
         if not body or not body.strip():
             raise ValueError("comment body is required")
@@ -582,7 +609,13 @@ def fake_hermes_env(monkeypatch, tmp_path, fake_kanban_db, sample_config):
     monkeypatch.setattr(_hermes, "kb", fake_kanban_db)
     monkeypatch.setattr(_hermes, "kbc", fake_kanban_db)
     monkeypatch.setattr(_hermes, "ERROR", None)
+    profile_configs: dict[str, dict] = {}
     monkeypatch.setattr(_hermes, "load_config", lambda: sample_config)
+    monkeypatch.setattr(
+        _hermes,
+        "load_profile_config",
+        lambda profile=None: profile_configs.get(profile, sample_config) if profile else sample_config,
+    )
 
     def _save(cfg: dict) -> None:
         saved_configs.append(cfg)
@@ -597,6 +630,7 @@ def fake_hermes_env(monkeypatch, tmp_path, fake_kanban_db, sample_config):
     return SimpleNamespace(
         db=fake_kanban_db,
         config=sample_config,
+        profile_configs=profile_configs,
         profiles=profiles,
         saved_configs=saved_configs,
         state_file=state_file,

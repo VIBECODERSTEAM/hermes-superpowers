@@ -267,6 +267,18 @@ def parent_ids(conn: Any, task_id: str) -> list[str]:
     return list(kb.parent_ids(conn, task_id))
 
 
+def child_ids(conn: Any, task_id: str) -> list[str]:
+    if not hasattr(kb, "child_ids"):
+        return []
+    return list(kb.child_ids(conn, task_id))
+
+
+def schedule_task(conn: Any, task_id: str, *, until: str, reason: str = "") -> bool:
+    if not hasattr(kb, "schedule_task"):
+        return False
+    return bool(kb.schedule_task(conn, task_id, reason=reason, until=until))
+
+
 def set_model_override(
     conn: Any,
     task_id: str,

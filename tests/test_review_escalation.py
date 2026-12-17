@@ -933,3 +933,140 @@ def test_on_tool_result_compacts_kanban_show_for_current_and_other_cards(
     assert "events" not in parsed_other
     assert parsed_other["task"]["body"] == other_body
     assert len(out_other) < len(raw_other) * 0.25
+
+
+def test_deepseek_peak_window_math_matches_deepseek_whale():
+    from datetime import datetime, timezone
+    import escalation
+
+    # Weekday peak windows: 01:00-04:00 UTC and 06:00-10:00 UTC (Mon-Fri)
+    thu = lambda h, m=0: datetime(2026, 12, 17, h, m, tzinfo=timezone.utc)  # Thursday
+    sat = lambda h, m=0: datetime(2026, 12, 19, h, m, tzinfo=timezone.utc)  # Saturday
+    sun = lambda h, m=0: datetime(2026, 12, 20, h, m, tzinfo=timezone.utc)  # Sunday
+
+    assert escalation.deepseek_next_offpeak_utc(thu(0, 59)) is None
+    assert escalation.deepseek_next_offpeak_utc(thu(1, 0)) == "2026-12-17T04:00:00+00:00"
+    assert escalation.deepseek_next_offpeak_utc(thu(3, 59)) == "2026-12-17T04:00:00+00:00"
+    assert escalation.deepseek_next_offpeak_utc(thu(4, 0)) is None
+    assert escalation.deepseek_next_offpeak_utc(thu(5, 59)) is None
+    assert escalation.deepseek_next_offpeak_utc(thu(6, 0)) == "2026-12-17T10:00:00+00:00"
+    assert escalation.deepseek_next_offpeak_utc(thu(9, 30)) == "2026-12-17T10:00:00+00:00"
+    assert escalation.deepseek_next_offpeak_utc(thu(10, 0)) is None
+    # Weekends are always off-peak
+    assert escalation.deepseek_next_offpeak_utc(sat(2, 0)) is None
+    assert escalation.deepseek_next_offpeak_utc(sun(8, 0)) is None
+
+
+def test_reviewer_exit_schedules_deepseek_card_during_peak_and_skips_mom_or_non_ds(
+    fake_hermes_env, tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+    import activity
+    import escalation
+
+    peak_time = datetime(2026, 12, 17, 7, 30, tzinfo=timezone.utc)  # Thu 07:30 UTC -> peak until 10:00Z
+    offpeak_time = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)  # Thu 12:00 UTC -> off-peak
+
+    ds_cfg = {
+        "model": {"provider": "deepseek", "default": "deepseek-flash"},
+        "calling_mom": fake_hermes_env.config["calling_mom"],
+        "superpowers": {
+            "deepseek_offpeak_only": True,
+            "worker_review_failures_before_mom": 2,
+            "mom": {"provider": "openai-codex", "model": "gpt-6.3-astra"},
+        },
+    }
+    non_ds_cfg = {
+        "model": {"provider": "openai-codex", "default": "gpt-6.3-astra"},
+        "calling_mom": fake_hermes_env.config["calling_mom"],
+        "superpowers": {"deepseek_offpeak_only": True},
+    }
+    fake_hermes_env.profile_configs["coder"] = ds_cfg
+    fake_hermes_env.profile_configs["codex_worker"] = non_ds_cfg
+
+    project_dir = tmp_path / "peak_proj"
+    worktree_dir = tmp_path / "peak_proj.worktrees" / "v1"
+    project_dir.mkdir()
+    worktree_dir.mkdir(parents=True)
+    conn = fake_hermes_env.db.connection("default")
+
+    c1 = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 1/3] 01 DS Card [review]",
+        body=f"- **Shared Worktree:** `{worktree_dir}`\n",
+        assignee="coder",
+        workspace_kind="dir",
+        workspace_path=str(worktree_dir),
+    )
+    c2 = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 2/3] 02 Child DS Card [review]",
+        body=f"- **Shared Worktree:** `{worktree_dir}`\n",
+        assignee="coder",
+        parents=[c1],
+        workspace_kind="dir",
+        workspace_path=str(worktree_dir),
+    )
+    c3 = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 3/3] 03 Grandchild DS Card [review]",
+        body=f"- **Shared Worktree:** `{worktree_dir}`\n",
+        assignee="coder",
+        parents=[c2],
+        workspace_kind="dir",
+        workspace_path=str(worktree_dir),
+    )
+
+    # 1. Fail #1 (below Mom threshold) during peak -> current card c1 becomes scheduled until 10:00Z; c2/c3 untouched!
+    fake_hermes_env.db.request_changes(conn, c1, reason="Fix bug 1")
+    deferred = escalation.defer_deepseek_card_after_review(conn, c1, approved=False, board="default", now=peak_time)
+    assert deferred == [c1]
+    assert fake_hermes_env.db.get_task(conn, c1).status == "scheduled"
+    assert fake_hermes_env.db.get_task(conn, c2).status == "todo"
+    assert fake_hermes_env.db.get_task(conn, c3).status == "todo"
+    sched_evs = [e for e in fake_hermes_env.db.list_events(conn, c1) if e.kind == "scheduled"]
+    assert sched_evs[-1].payload["until"] == "2026-12-17T10:00:00+00:00"
+
+    # 2. Fail #2 (reaches Mom threshold=2, Mom is Astra non-DS) during peak -> NOT scheduled (Mom runs immediately!)
+    conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (c1,))
+    conn.commit()
+    fake_hermes_env.db.request_changes(conn, c1, reason="Fix bug 2")
+    deferred_mom = escalation.defer_deepseek_card_after_review(conn, c1, approved=False, board="default", now=peak_time)
+    assert deferred_mom == []
+    assert fake_hermes_env.db.get_task(conn, c1).status == "ready"
+
+    # 3. Reviewer approves c1 during peak -> direct child c2 becomes scheduled; grandchild c3 untouched!
+    fake_hermes_env.db.complete_task(conn, c1, summary="Approved")
+    assert fake_hermes_env.db.get_task(conn, c2).status == "ready"
+    deferred_child = escalation.defer_deepseek_card_after_review(conn, c1, approved=True, board="default", now=peak_time)
+    assert deferred_child == [c2]
+    assert fake_hermes_env.db.get_task(conn, c2).status == "scheduled"
+    assert fake_hermes_env.db.get_task(conn, c3).status == "todo"
+
+    # 4. Off-peak hours -> never schedules
+    conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (c2,))
+    conn.commit()
+    assert escalation.defer_deepseek_card_after_review(conn, c2, approved=False, board="default", now=offpeak_time) == []
+    assert fake_hermes_env.db.get_task(conn, c2).status == "ready"
+
+    # 5. Non-DeepSeek assignee -> never schedules even during peak
+    c_codex = fake_hermes_env.db.create_task(
+        conn, title="[plan:v1] [Task 1/1] Codex Card [review]", assignee="codex_worker"
+    )
+    fake_hermes_env.db.request_changes(conn, c_codex, reason="Fix")
+    assert escalation.defer_deepseek_card_after_review(conn, c_codex, approved=False, board="default", now=peak_time) == []
+    assert fake_hermes_env.db.get_task(conn, c_codex).status == "ready"
+
+    # 6. End-to-end via activity.on_post_tool_call on reviewer exit during peak
+    monkeypatch.setattr(escalation, "deepseek_next_offpeak_utc", lambda now=None: "2026-12-17T10:00:00+00:00")
+    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", c2)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    fake_hermes_env.db.complete_task(conn, c2, summary="Approved c2")
+    activity.on_post_tool_call(
+        tool_name="kanban_complete",
+        args={"task_id": c2, "summary": "Approved c2"},
+        result='{"ok": true}',
+        status="ok",
+    )
+    assert fake_hermes_env.db.get_task(conn, c3).status == "scheduled"
