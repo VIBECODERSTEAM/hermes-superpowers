@@ -71,7 +71,8 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert rev_res is not None
     assert "Kanban Code Reviewer" in rev_res["context"]
     assert "kanban_request_changes" in rev_res["context"]
-    assert "<prev_sha>..HEAD" in rev_res["context"]
+    assert "<prev_sha>..HEAD" not in rev_res["context"]
+    assert "full card commits" in rev_res["context"].lower()
     assert "callers" in rev_res["context"].lower()
     assert "verified" in rev_res["context"].lower()
     assert "already in the initial prompt" in rev_res["context"].lower()
@@ -81,7 +82,7 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "never " not in rev_res["context"].lower()
 
     review_skill = (ROOT / "skills" / "requesting-code-review" / "SKILL.md").read_text(encoding="utf-8")
-    assert "<prev_sha>..HEAD" in review_skill
+    assert "<prev_sha>..HEAD" not in review_skill
     assert "Trace Compatibility & Callers" in review_skill
     assert "Reuse Verified Checks" in review_skill
 
