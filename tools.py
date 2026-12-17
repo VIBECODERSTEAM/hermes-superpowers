@@ -130,8 +130,8 @@ PUBLISH_PLAN_SCHEMA: dict[str, Any] = {
                         "type": "string",
                         "description": (
                             "Compact task brief in Simplified Technical English (ASD-STE100): short active sentences, "
-                            "exact file paths, interfaces, tests, and line-range links to PLAN.MD/DESIGN.MD. "
-                            "Do not repeat global boilerplate already in DESIGN.MD or worker bootstrap."
+                            "positive imperatives, exact file paths, interfaces, tests, and line-range links to PLAN.MD/DESIGN.MD. "
+                            "Include only card-specific requirements and reference DESIGN.MD for global rules."
                         ),
                     },
                     "verify_command": {"type": "string"},

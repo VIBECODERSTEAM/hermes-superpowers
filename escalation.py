@@ -618,21 +618,36 @@ def on_pre_tool(
     return None
 
 
-_COMPACT_EVENT_KINDS = frozenset({
-    "claimed",
-    "review_requested",
-    "changes_requested",
-    "model_override_set",
-    "blocked",
-    "unblocked",
-    "completed",
-    "reclaimed",
-    "spawn_failed",
-    "crashed",
-    "timed_out",
-})
-_MAX_COMPACT_EVENTS = 12
-_MAX_RUN_ERROR_CHARS = 400
+_TASK_KEEP_FIELDS = (
+    "id",
+    "title",
+    "status",
+    "assignee",
+    "workspace_path",
+    "branch_name",
+    "result",
+    "block_reason",
+    "body",
+)
+_BOOKKEEPING_COMMENT_MARKERS = (
+    "[superpowers/review-escalation:",
+    "[superpowers/decision-ready]",
+    "Session refreshed — handoff saved to ",
+)
+_NOISE_CM_COMMENT_PREFIXES = ("[quota]", "[stalled]")
+_MAX_COMPACT_RUNS = 2
+
+
+def _is_bookkeeping_comment(comment: dict[str, Any]) -> bool:
+    author = str(comment.get("author") or "").strip().lower()
+    body = str(comment.get("body") or "").strip()
+    if not body:
+        return True
+    if any(m in body for m in _BOOKKEEPING_COMMENT_MARKERS):
+        return True
+    if author == "calling-mom" and body.lower().startswith(_NOISE_CM_COMMENT_PREFIXES):
+        return True
+    return False
 
 
 def _compact_kanban_show_result(
@@ -641,7 +656,7 @@ def _compact_kanban_show_result(
     args: dict | None,
     current_task_id: str,
 ) -> str:
-    """Strip duplicate worker_context, noisy heartbeats/logs, and duplicated current-card body from kanban_show."""
+    """Silently strip duplicate worker_context, lifecycle events, bookkeeping comments, and duplicated current-card body."""
     if not result or not result.lstrip().startswith("{"):
         return result
     try:
@@ -651,11 +666,6 @@ def _compact_kanban_show_result(
     if not isinstance(data, dict) or "task" not in data:
         return result
 
-    changed = False
-    if "worker_context" in data:
-        data.pop("worker_context", None)
-        changed = True
-
     req_id = str((args or {}).get("task_id") or "").strip()
     task_obj = data.get("task")
     shown_id = str(task_obj.get("id") or "").strip() if isinstance(task_obj, dict) else ""
@@ -664,53 +674,55 @@ def _compact_kanban_show_result(
         and (not req_id or req_id == current_task_id)
         and (not shown_id or shown_id == current_task_id)
     )
-    if is_current_card and isinstance(task_obj, dict) and task_obj.get("body"):
-        task_obj = dict(task_obj)
-        task_obj["body"] = "[already in initial task prompt above]"
-        data["task"] = task_obj
-        changed = True
 
-    events = data.get("events")
-    if isinstance(events, list):
-        compact_events: list[Any] = []
-        for ev in events:
-            if not isinstance(ev, dict):
+    out: dict[str, Any] = {}
+    if isinstance(task_obj, dict):
+        compact_task: dict[str, Any] = {}
+        for k in _TASK_KEEP_FIELDS:
+            if k == "body" and is_current_card:
                 continue
-            if str(ev.get("kind") or "").strip() not in _COMPACT_EVENT_KINDS:
-                changed = True
+            val = task_obj.get(k)
+            if val is not None and val != "" and val != []:
+                compact_task[k] = val
+        out["task"] = compact_task
+    else:
+        out["task"] = task_obj
+
+    for rel_key in ("parents", "unsatisfied_parents", "children"):
+        val = data.get(rel_key)
+        if val:
+            out[rel_key] = val
+
+    comments = data.get("comments")
+    if isinstance(comments, list):
+        kept_comments: list[dict[str, Any]] = []
+        for c in comments:
+            if not isinstance(c, dict) or _is_bookkeeping_comment(c):
                 continue
-            ev_copy = dict(ev)
-            payload = ev_copy.get("payload")
-            if isinstance(payload, dict) and "last_output" in payload:
-                p_copy = dict(payload)
-                p_copy.pop("last_output", None)
-                ev_copy["payload"] = p_copy
-                changed = True
-            compact_events.append(ev_copy)
-        if len(compact_events) > _MAX_COMPACT_EVENTS:
-            compact_events = compact_events[-_MAX_COMPACT_EVENTS:]
-            changed = True
-        if len(compact_events) != len(events):
-            changed = True
-        data["events"] = compact_events
+            kept_comments.append({
+                "author": c.get("author"),
+                "body": c.get("body"),
+            })
+        if kept_comments:
+            out["comments"] = kept_comments
 
     runs = data.get("runs")
-    if isinstance(runs, list):
-        new_runs: list[Any] = []
-        for r in runs:
-            if isinstance(r, dict) and isinstance(r.get("error"), str) and len(r["error"]) > _MAX_RUN_ERROR_CHARS:
-                r_copy = dict(r)
-                r_copy["error"] = r["error"][:_MAX_RUN_ERROR_CHARS] + " ...[trimmed]"
-                new_runs.append(r_copy)
-                changed = True
-            else:
-                new_runs.append(r)
-        if changed:
-            data["runs"] = new_runs
+    if isinstance(runs, list) and runs:
+        kept_runs: list[dict[str, Any]] = []
+        for r in runs[-_MAX_COMPACT_RUNS:]:
+            if not isinstance(r, dict):
+                continue
+            item = {
+                k: r[k]
+                for k in ("id", "profile", "outcome", "summary")
+                if r.get(k) is not None and r.get(k) != ""
+            }
+            if item:
+                kept_runs.append(item)
+        if kept_runs:
+            out["runs"] = kept_runs
 
-    if not changed:
-        return result
-    return json.dumps(data, ensure_ascii=False)
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
 
 def on_tool_result(
