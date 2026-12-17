@@ -733,12 +733,20 @@ def run_setup(
 
     _hermes.save_profile_config(prof_raw, profile=target_profile)
 
+    eff_sp = config.load_superpowers_config(prof_raw)
     eff_mom_str = (
         f"{eff['mom_provider']}/{eff['mom_model']} ({eff['mom_source']})"
         if (eff["mom_provider"] and eff["mom_model"])
         else "(unset)"
     )
-    say(f"Saved Superpowers config for profile '{target_profile}' (Mom takeover: {eff_mom_str}).")
+    offpeak_str = "on" if eff_sp["deepseek_offpeak_only"] else "off"
+    say(
+        f"Saved Superpowers config for profile '{target_profile}' "
+        f"(Mom takeover: {eff_mom_str}; "
+        f"thresholds: {eff_sp['worker_review_failures_before_mom']} worker / "
+        f"{eff_sp['mom_failures_after_advice_before_human']} Mom; "
+        f"DeepSeek off-peak only: {offpeak_str})."
+    )
 
     if interactive:
         _print_setup_recommendations(target_profile, prof_raw, eff, say=say)

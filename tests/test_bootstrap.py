@@ -323,8 +323,10 @@ def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively
     assert sp["deepseek_offpeak_only"] is True
 
     args_off = parser.parse_args(["setup", "--deepseek-offpeak-only", "off", "--non-interactive"])
-    assert cli.handle_cli(args_off) == 0
+    spoken_off: list[str] = []
+    assert cli.run_setup(args_off, say=spoken_off.append, interactive=False) == 0
     assert fake_hermes_env.config["superpowers"]["deepseek_offpeak_only"] is False
+    assert "DeepSeek off-peak only: off" in "\n".join(spoken_off)
 
 
 def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fake_hermes_env, monkeypatch):
