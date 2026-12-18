@@ -31,12 +31,10 @@ Complete workspace setup first — do **NOT** deep-read large master plans or au
    - Wait for the user's confirmation before continuing to Step 0B.
    - *(If the repo, git remote, and board were already set up and no inbox/zip initialization was needed, note the branch & remote in one line and continue straight to Step 0B.)*
 
-## Step 0B: Mnemosyne Recall & Codebase / Spec Recon
+## Step 0B: Codebase & Spec Recon
 
 Run after Step 0A is confirmed:
-1. **Recall Durable Context from Mnemosyne (if available):**
-   - Query Mnemosyne for existing project conventions, architectural rulings, and past lessons relevant to this topic before asking questions.
-2. **Read Inbox Docs & Run Codebase Recon (Interactive Chat):**
+1. **Read Inbox Docs & Run Codebase Recon (Interactive Chat):**
    - Now read the spec/master-plan files in `.superpowers/inbox/` (or chat attachments) and inspect existing source files, git history, and any existing test suite. For broad exploration or parallel read-only recon, you may use `delegate_task` in chat. Never ask what the codebase already answers.
    - **No Root Elevation & No Dangling Background Processes:** Never run root/superuser elevation commands (they trigger modal prompts). Run tests/builds synchronously in the foreground — if a test needs an ephemeral DB or local service (such as embedded Postgres), start and stop it cleanly inside the single command/script (`try ... finally`) so zero background tasks remain after the turn finishes.
    - On existing/brownfield codebases, compare what is already built against the master plan/brief and present a clear **Keep / Fix / Delete & Recode / Missing** audit before moving into brainstorming Q&A.
@@ -57,7 +55,6 @@ Once intent is clear, present 2-3 concrete architectural approaches in a dedicat
 1. Save the design specification to `<project>/.superpowers/attachments/DESIGN.MD` (or the user's preferred path) covering: Intent/Why, Goals/Non-Goals/Anti-Goals, Constraints, Approaches Considered, Detailed Design, and What Is Left to the Builder.
 2. Dispatch a fresh read-only subagent (`delegate_task`) with `builder-check-prompt.md` from this directory to audit the spec for gaps.
 3. Resolve minor calls yourself (labeled clearly as builder calls), ask the human only for truly open decisions, update `DESIGN.MD`, and present it for explicit approval.
-4. **Store High-Signal Decisions in Mnemosyne:** Record concise, durable architectural rulings and constraints settled here (never routine Q&A chatter).
 
 ## Step 4: Complete Brainstorming Card & Hand Off to Design & Planning
 
@@ -70,5 +67,5 @@ Once brainstorming is approved:
    - This marks `[brainstorming]` **`done`** (preserving the `.superpowers/attachments/IDEA.MD` link for human review) AND automatically creates **one** protected **`[planning] [human] [local-only]`** milestone card linking **both** `.superpowers/attachments/DESIGN.MD` and `.superpowers/attachments/PLAN.MD`.
 2. Ask your human partner whether to:
    - **Continue Design & Planning in this session** — immediately invoke `skill_view("superpowers:writing-plans")` and update `DESIGN.MD` + `PLAN.MD` linked on the `[planning]` card; OR
-   - **Move Design & Planning to a fresh chat session** (recommended after a long brainstorm or when switching to a stronger model for planning) — invoke `skill_view("superpowers:refresh-session")` and call `superpowers_session_handoff(action="create", stage="planning", status="in_progress", active_card_id=<planning_task_id>, key_files=[IDEA.MD, DESIGN.MD, PLAN.MD], ...)` to save durable decisions in Mnemosyne, write a timestamped `.superpowers/handoffs/HANDOFF-*.md`, and lock this session so the new session starts clean with `writing-plans` loaded and `brainstorming` skipped.
+   - **Move Design & Planning to a fresh chat session** (recommended after a long brainstorm or when switching to a stronger model for planning) — invoke `skill_view("superpowers:refresh-session")` and call `superpowers_session_handoff(action="create", stage="planning", status="in_progress", active_card_id=<planning_task_id>, key_files=[IDEA.MD, DESIGN.MD, PLAN.MD], ...)` to write a timestamped `.superpowers/handoffs/HANDOFF-*.md` and lock this session so the new session starts clean with `writing-plans` loaded and `brainstorming` skipped.
 3. Once the design and implementation plan are approved, proceed to `superpowers:kanban-driven-development` (`superpowers_publish_plan` marks the `[planning]` milestone card `done` and publishes the sequential worker cards).

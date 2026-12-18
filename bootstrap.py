@@ -124,9 +124,8 @@ def _build_chat_bootstrap(skills_dir: str) -> str:
         "## Hermes Ecosystem Rules (Chat Controller)",
         "- **Interactive Stages ALWAYS Happen in This Chat Session:** Brainstorming, design/spec review, planning, and final branch decision ALWAYS take place interactively with the human right here in chat. NEVER ask where brainstorming or planning should live, and NEVER propose autonomous planner cards.",
         "- **Project Board + Per-Stage Milestone Cards (`superpowers_brainstorm_card`):** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (reused if open, created if missing) linked to `.superpowers/attachments/IDEA.MD`. Keep `IDEA.MD` updated on every Q&A turn. When brainstorming is approved, mark `[brainstorming]` `done` — this automatically opens ONE protected `[planning] [human] [local-only]` milestone card linking both `.superpowers/attachments/DESIGN.MD` and `.superpowers/attachments/PLAN.MD`. Chat milestone cards only show progress & file links; workers and `calling-mom` never process them.",
-        "- **Fresh-Session Handoffs (`superpowers:refresh-session`):** When moving from Brainstorming to Planning in a fresh session (or refreshing a long polishing chat), load `skill_view(\"superpowers:refresh-session\")` to store durable decisions in Mnemosyne and write a timestamped `.superpowers/handoffs/HANDOFF-*.md` via `superpowers_session_handoff`.",
+        "- **Fresh-Session Handoffs (`superpowers:refresh-session`):** When moving from Brainstorming to Planning in a fresh session (or refreshing a long polishing chat), load `skill_view(\"superpowers:refresh-session\")` to write a timestamped `.superpowers/handoffs/HANDOFF-*.md` via `superpowers_session_handoff`.",
         "- **Kanban Plan Factory:** After plan approval, create ONE shared git worktree (`superpowers:using-git-worktrees`) and publish strictly sequential cards via `superpowers_publish_plan` (`superpowers:kanban-driven-development`), which also marks the `[planning]` milestone card `done`.",
-        "- **Mnemosyne (Continuous, High-Signal Only):** Recall relevant architectural decisions, conventions, and past lessons whenever helpful; store ONLY durable knowledge (never routine task progress or execution chatter).",
         "- **No Privilege Escalation & Clean Foreground Commands:** Never run root/superuser elevation commands (use user-space tools or ask the human). Never start `background=True` terminal daemons in chat; run checks in the foreground and start/stop any temporary service (e.g. embedded DB) inside one self-cleaning command so no orphan background tasks remain.",
         "- **Human Branch Finishing Gate:** Never auto-merge, auto-push, auto-PR, or delete the worktree; wait for the human to choose via `superpowers:finishing-a-development-branch` after Final Whole-Branch Review passes.",
     ]
@@ -138,16 +137,16 @@ def _build_chat_bootstrap(skills_dir: str) -> str:
 
 def _build_implementer_bootstrap(skills_dir: str, *, calling_mom_verify_gate: bool = False) -> str:
     verify_step = (
-        '4. **Verify & Handoff:** Validate modified code with fast targeted tests during TDD '
-        '(`skill_view("superpowers:verification-before-completion")`). When the card has a `verify:` line, '
-        'commit in `HERMES_KANBAN_WORKSPACE` and call `kanban_complete` with commit SHAs so `calling-mom` '
-        'executes the `verify:` gate once; run the card verification command directly when a card lacks a '
-        '`verify:` line, reserving the full whole-repository suite for `[Final Review]`.'
+        '3. **Verify & Handoff:** Limit regression checks to targeted tests for directly modified modules, '
+        'reserving cross-card and whole-repository suites for `[Final Review]`. When the card has a `verify:` line, '
+        'commit in `HERMES_KANBAN_WORKSPACE` after targeted tests pass and call `kanban_complete` with commit SHAs '
+        'so `calling-mom` executes the `verify:` gate once; run this card\'s verification command once directly '
+        'only when the card lacks a `verify:` line (`skill_view("superpowers:verification-before-completion")`).'
         if calling_mom_verify_gate
-        else '4. **Verify & Handoff:** Run this card\'s verification command and targeted tests for modified '
-        'modules (`skill_view("superpowers:verification-before-completion")`), reserving the full '
-        'whole-repository suite for `[Final Review]`. Commit in `HERMES_KANBAN_WORKSPACE` and call '
-        '`kanban_complete` with commit SHAs and test results.'
+        else '3. **Verify & Handoff:** Limit regression checks to targeted tests for directly modified modules, '
+        'reserving cross-card and whole-repository suites for `[Final Review]`. Run this card\'s verification '
+        'command once after targeted tests pass (`skill_view("superpowers:verification-before-completion")`), '
+        'then commit in `HERMES_KANBAN_WORKSPACE` and call `kanban_complete` with commit SHAs and test results.'
     )
     return "\n".join([
         "<EXTREMELY_IMPORTANT>",
@@ -156,12 +155,11 @@ def _build_implementer_bootstrap(skills_dir: str, *, calling_mom_verify_gate: bo
         "Role: **Kanban Implementer**. Complete only this card inside `HERMES_KANBAN_WORKSPACE`. Keep all retries on this card.",
         "",
         "## Workflow",
-        "1. **Context:** Use the brief and prior comments already in the initial prompt. Call `kanban_show(task_id=...)` only to inspect a different card. Read only cited line ranges of large spec or plan files.",
-        "2. **Memory:** Recall project conventions from Mnemosyne when relevant. Store only durable architectural facts.",
-        '3. **TDD:** Follow `skill_view("superpowers:test-driven-development")` (RED -> fail -> minimal GREEN -> pass) and `skill_view("superpowers:systematic-debugging")` on failures.',
+        "1. **Context & Batch Reads:** Use the brief and prior comments already in the initial prompt. Call `kanban_show(task_id=...)` only to inspect a different card. Read only cited line ranges of large spec or plan files. Prefer `read_file` (with line ranges) and `search_files`, batching independent read-only calls in one turn before editing files in a subsequent turn.",
+        '2. **TDD:** Follow `skill_view("superpowers:test-driven-development")` (RED -> fail -> minimal GREEN -> pass) and `skill_view("superpowers:systematic-debugging")` on failures. During inner RED/GREEN edits, run the underlying test runner directly on the specific test file or case (e.g. `pytest -q <file> -k <test>`) rather than invoking heavy full-stack `verify:` harnesses on every edit.',
         verify_step,
-        "5. **Calling Mom:** Follow pre-flight `HOLD`, `verify:` results, and Mom advice. Call `second_opinion` or `kanban_block(kind='needs_input')` when blocked on a design or review conflict.",
-        "6. **Runtime:** Run commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook) and stop temporary processes before exit.",
+        "4. **Calling Mom:** Follow pre-flight `HOLD`, `verify:` results, and Mom advice. Call `second_opinion` or `kanban_block(kind='needs_input')` when blocked on a design or review conflict.",
+        "5. **Runtime:** Run commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook) and stop temporary processes before exit.",
         "</EXTREMELY_IMPORTANT>",
     ])
 
@@ -174,9 +172,9 @@ def _build_reviewer_bootstrap(skills_dir: str) -> str:
         "Role: independent **Kanban Code Reviewer**. Audit this card or `[Final Review]` read-only inside `HERMES_KANBAN_WORKSPACE`.",
         "",
         "## Workflow",
-        "1. **Context:** Use the brief, prior review findings, and handoff already in the initial prompt. Call `kanban_show(task_id=...)` only to inspect a different card. Read only cited line ranges of large spec or plan files.",
+        "1. **Context & Batch Reads:** Use the brief, prior review findings, and handoff already in the initial prompt. Call `kanban_show(task_id=...)` only to inspect a different card. Read only cited line ranges of large spec or plan files. Prefer batched read-only `read_file`/`search_files` calls over repeated one-line shell reads.",
         "2. **Diff & Scope:**",
-        "   - **Full Card Review:** Inspect full card commits on every pass (`git log`, `git diff --stat` with `--stat` before `--`, then `git diff -U3` on changed files; `<base>..HEAD` on `[Final Review]`). Recall project conventions from Mnemosyne when relevant.",
+        "   - **Full Card Review:** Inspect full card commits on every pass (`git log`, `git diff --stat` with `--stat` before `--`, then `git diff -U3` on changed files; `<base>..HEAD` on `[Final Review]`).",
         "   - **Compatibility & Prior Findings:** Verify every prior `changes_requested` finding and trace callers, DTOs, and consumers of modified symbols for cross-file compatibility. On re-reviews, restrict new findings on previously approved code to genuine Critical or Important spec, security, data, financial, or contract bugs.",
         "   - **Verification Reuse:** When `calling-mom` stamped `verified` on clean `HEAD`, accept that pass and inspect test assertions directly; run targeted checks only if an assertion looks weak. Run full verification on `[Final Review]` or when `verify:` is missing or stale.",
         "3. **Two-Stage Gate:**",
@@ -327,8 +325,8 @@ def make_pre_llm_hook(skills_dir: str, *, ctx: Any = None):
             addon = (
                 "\n\n<SUPERPOWERS_REFRESH_SESSION>\n"
                 "The user invoked `/refresh-session`.\n"
-                'Load `skill_view("superpowers:refresh-session")` immediately, save durable architectural '
-                "decisions to Mnemosyne (if installed), and call `superpowers_session_handoff(action='create', ...)` "
+                'Load `skill_view("superpowers:refresh-session")` immediately and call '
+                "`superpowers_session_handoff(action='create', ...)` "
                 "to write the timestamped handoff file and lock this session.\n"
                 "</SUPERPOWERS_REFRESH_SESSION>"
             )

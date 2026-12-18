@@ -28,5 +28,4 @@ Present exactly these 4 options to your human partner in Hermes chat:
 ## Step 3: Execute Approved Choice & Close Decision Card
 
 1. Execute ONLY the option your human partner explicitly chose.
-2. Store any durable, high-signal project lessons or architectural rulings in Mnemosyne (never routine execution chatter).
-3. Mark the `[Decision]` Kanban card **`done`** with a summary of the chosen action so the Kanban board reflects complete closure.
+2. Mark the `[Decision]` Kanban card **`done`** with a summary of the chosen action so the Kanban board reflects complete closure.

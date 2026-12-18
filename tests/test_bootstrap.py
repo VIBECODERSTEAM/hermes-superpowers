@@ -63,6 +63,9 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "test-driven-development" in impl_res["context"]
     assert "already in the initial prompt" in impl_res["context"].lower()
     assert "[final review]" in impl_res["context"].lower()
+    assert "batching independent read-only calls in one turn before editing" in impl_res["context"].lower()
+    assert "pytest -q" in impl_res["context"]
+    assert "mnemosyne" not in impl_res["context"].lower()
     assert "do not " not in impl_res["context"].lower()
     assert "never " not in impl_res["context"].lower()
     assert hook(session_id="w1", user_message="next", is_first_turn=False, platform="cli") is None
@@ -78,9 +81,14 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "verified" in rev_res["context"].lower()
     assert "already in the initial prompt" in rev_res["context"].lower()
     assert "--stat" in rev_res["context"]
+    assert "mnemosyne" not in rev_res["context"].lower()
     assert "skill_view(\"superpowers:requesting-code-review\")" not in rev_res["context"]
     assert "do not " not in rev_res["context"].lower()
     assert "never " not in rev_res["context"].lower()
+
+    verify_skill = (ROOT / "skills" / "verification-before-completion" / "SKILL.md").read_text(encoding="utf-8")
+    assert "calling-mom" in verify_skill.lower()
+    assert "pytest -q" in verify_skill
 
     review_skill = (ROOT / "skills" / "requesting-code-review" / "SKILL.md").read_text(encoding="utf-8")
     assert "<prev_sha>..HEAD" not in review_skill
@@ -534,8 +542,7 @@ def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating
     output = "\n".join(spoken)
     assert "hermes profile create reviewer --no-alias" in output
     assert "superpowers" in output.lower()
-    assert "mnemosyne-hermes install" in output
-    assert "hermes -p reviewer config set memory.provider mnemosyne" in output
+    assert "mnemosyne" not in output.lower()
     assert "#" not in output
     assert output.count("Optional Superpowers settings") == 1
 
@@ -556,7 +563,7 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     }
     installed_by_profile = {
         "coder": {"superpowers", "calling-mom"},
-        # reviewer is missing superpowers & mnemosyne, AND wrongly has calling-mom installed!
+        # reviewer is missing superpowers AND wrongly has calling-mom installed!
         "reviewer": {"calling-mom"},
     }
     spoken: list[str] = []
@@ -587,12 +594,10 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     assert rc == 0
     output = "\n".join(spoken)
     assert "hermes -p reviewer plugins install https://github.com/VIBECODERSTEAM/hermes-superpowers" in output
-    assert "mnemosyne-hermes install" in output
-    assert "hermes -p reviewer config set memory.provider mnemosyne" in output
+    assert "mnemosyne" not in output.lower()
     assert "hermes -p reviewer plugins remove calling-mom" in output
     assert "#" not in output
-    # Blank line separates each recommendation command block from the next [TIP]/[WARN]
-    assert "\n\n  [TIP]" in output
+    # Blank line separates each recommendation command block from the next [WARN]
     assert "\n\n  [WARN]" in output
 
 
@@ -604,7 +609,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     profile_configs = {"coder": {}, "reviewer": {}}
     installed_by_profile = {
         "coder": {"superpowers", "calling-mom"},
-        "reviewer": {"superpowers", "mnemosyne"},
+        "reviewer": {"superpowers"},
     }
     spoken_a: list[str] = []
 

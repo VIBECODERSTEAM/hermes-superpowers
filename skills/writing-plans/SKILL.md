@@ -41,7 +41,6 @@ Each task becomes **one sequential Kanban implementation card** running inside t
 - Write **new** card briefs in **Simplified Technical English (ASD-STE100)**: use short active-voice sentences, plain technical verbs, and zero filler prose.
 - Keep each card small without losing technical precision: include exact **Files**, **Interfaces** (Consumes / Produces signatures), **Tests**, and one explicit **`verify_command`** whose executable is in `calling_mom.verify.allow` (e.g., `pytest tests/test_foo.py -q`, `npm test`, `go test ./...`).
 - Cite exact section headings or line ranges in `PLAN.MD` / `DESIGN.MD` instead of pasting multi-kilobyte spec excerpts or repeating global constraints and workflow boilerplate in every card.
-- Recall relevant conventions from Mnemosyne before finalizing module/test structure.
 
 ## Self-Review Checklist
 

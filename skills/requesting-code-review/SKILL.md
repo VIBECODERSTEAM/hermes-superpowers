@@ -18,7 +18,7 @@ Every implementation card and the Final Whole-Branch Review card carry `[review]
 
 Audit the full card commits on every pass (`<base>..HEAD` for `[Final Review]`):
 1. **Inspect Real Code & Tests in `HERMES_KANBAN_WORKSPACE`:**
-   - Run `git log`, `git diff --stat` (`--stat` before `--`), and `git diff -U3` over the full card commits. Recall relevant project conventions from Mnemosyne when available.
+   - Run `git log`, `git diff --stat` (`--stat` before `--`), and `git diff -U3` over the full card commits.
 2. **Stage 1 — Spec Compliance:**
    - Confirm every required interface, constraint, edge case, and behavior in the brief/spec is implemented and tested.
    - On re-reviews, verify every prior `changes_requested` finding is fixed and covered by a real test.

@@ -103,6 +103,12 @@ Skip any step = lying, not verifying
 ❌ Trust agent report
 ```
 
+## Kanban TDD & Calling Mom `verify:` Gate
+
+- **Inner TDD edits:** Run the underlying test runner directly on the specific test file or test case (e.g. `pytest -q <file> -k <name>`) during RED → GREEN iterations rather than running heavy full-stack `verify:` harnesses on every edit. Limit regression checks to directly modified modules, reserving cross-card and whole-repository suites for `[Final Review]`.
+- **When `calling-mom` verify gate is active and the card has a `verify:` line:** After fresh targeted tests pass on the modified modules, commit and call `kanban_complete` so `calling-mom` executes the card's authoritative `verify:` gate once (no duplicate full-harness run right before handoff).
+- **When `calling-mom` is disabled/absent or the card lacks a `verify:` line:** Run the card's full verification command once fresh before calling `kanban_complete` — the full Iron Law above applies with zero exceptions.
+
 ## When To Apply
 
 **ALWAYS before:**

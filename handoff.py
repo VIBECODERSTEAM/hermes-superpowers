@@ -257,7 +257,6 @@ def format_auto_load_pointer(record: dict[str, Any]) -> str:
         f'1. Call `read_file("{hpath}")` immediately to load the full distilled project context before responding.',
         "2. Load the active stage skill(s) via `skill_view(...)`: "
         + (", ".join(f"`{s}`" for s in load_skills) if load_skills else "_none required_"),
-        "3. If **Mnemosyne** is installed, recall relevant durable project decisions/conventions when helpful.",
         "</SUPERPOWERS_SESSION_HANDOFF>",
     ])
     return "\n".join(lines)

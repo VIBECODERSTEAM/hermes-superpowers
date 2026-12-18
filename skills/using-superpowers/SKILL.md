@@ -1,6 +1,6 @@
 ---
 name: using-superpowers
-description: Use when starting any Hermes session - establishes how to find and invoke Superpowers skills, coordinate interactive milestone cards, Kanban execution, Calling Mom, and Mnemosyne
+description: Use when starting any Hermes session - establishes how to find and invoke Superpowers skills, coordinate interactive milestone cards, Kanban execution, and Calling Mom
 ---
 
 <SUBAGENT-STOP>
@@ -24,7 +24,6 @@ If there is even a 1% chance a skill applies to what you are doing, you MUST inv
 
 - **Project Board & Per-Stage Chat Milestone Cards:** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (`superpowers_brainstorm_card`). Interactive stages (brainstorming, design & planning, final decision) ALWAYS run in chat with protected milestone cards linking to `.superpowers/attachments/` (`IDEA.MD` for brainstorming; both `DESIGN.MD` and `PLAN.MD` on the single `[planning]` card) — workers and `calling-mom` never process them.
 - **Session Refresh (`superpowers:refresh-session`):** Move Brainstorming -> Planning into a fresh window (optionally with a stronger model) or refresh a long polishing chat via `/refresh-session` (`superpowers_session_handoff`), writing a timestamped `.superpowers/handoffs/HANDOFF-*.md` and locking the old session. Use `superpowers:refresh-session resume` to choose and reload any handoff manually.
-- **Mnemosyne (Continuous, High-Signal Only):** When Mnemosyne memory tools are active, recall relevant architectural decisions, project conventions, and past lessons whenever useful. Store ONLY durable knowledge (approved architectural rulings, conventions, non-obvious root causes) — never routine task progress or execution logs (which live in Kanban card comments).
 - **Human Branch Finishing Gate:** Never merge, push, open a PR, or delete a worktree automatically after Final Whole-Branch Review; wait for the human's explicit choice via `superpowers:finishing-a-development-branch`.
 
 ## Platform Reference

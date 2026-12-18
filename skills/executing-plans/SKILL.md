@@ -11,8 +11,7 @@ Execute an approved implementation plan task-by-task directly in your current He
 
 1. Ensure work happens on a dedicated branch or worktree (`superpowers:using-git-worktrees`) — never commit plan tasks directly to `main`/`master` without explicit consent.
 2. Load `skill_view("superpowers:test-driven-development")` and `skill_view("superpowers:verification-before-completion")` before Task 1.
-3. Recall relevant project conventions from Mnemosyne if available.
-4. Keep a concise progress ledger file (e.g. `.superpowers/progress.md`, git-ignored) so progress and rulings survive context compaction.
+3. Keep a concise progress ledger file (e.g. `.superpowers/progress.md`, git-ignored) so progress and rulings survive context compaction.
 
 ## Per-Task Loop
 
@@ -26,5 +25,4 @@ Execute tasks sequentially without pausing for routine check-ins:
 
 1. Run the full test suite and inspect `git diff <base>..HEAD` against the spec and Review Focus (using `superpowers:requesting-code-review`, dispatching a fresh read-only reviewer via `delegate_task` if available).
 2. Fix any Critical/Important findings via TDD in one pass; report deferred Minors and all Rulings transparently.
-3. Store any durable architectural lessons in Mnemosyne (never routine execution logs).
-4. Invoke `skill_view("superpowers:finishing-a-development-branch")` — never merge, push, open a PR, or delete the worktree without your human partner's explicit choice.
+3. Invoke `skill_view("superpowers:finishing-a-development-branch")` — never merge, push, open a PR, or delete the worktree without your human partner's explicit choice.

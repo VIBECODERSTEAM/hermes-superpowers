@@ -13,4 +13,3 @@
 | Distilled fresh-session handoff / resume | `superpowers_session_handoff(action="create"\|"list"\|"load", ...)` |
 | Kanban worker board actions | `kanban_show`, `kanban_comment`, `kanban_complete`, `kanban_request_changes`, `kanban_block` |
 | Calling Mom architectural advice | `second_opinion(question=..., context=...)` |
-| Long-term durable memory | Mnemosyne (`mnemosyne_recall`, `mnemosyne_remember` / active Hermes memory tools) |

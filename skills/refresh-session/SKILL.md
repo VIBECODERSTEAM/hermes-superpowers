@@ -1,6 +1,6 @@
 ---
 name: refresh-session
-description: Distill project knowledge into Mnemosyne and a timestamped .superpowers/handoffs/HANDOFF-*.md file, lock the current chat session, and resume cleanly in a fresh window with stage-appropriate skills
+description: Distill project knowledge into a timestamped .superpowers/handoffs/HANDOFF-*.md file, lock the current chat session, and resume cleanly in a fresh window with stage-appropriate skills
 ---
 
 # Refresh Session (Distilled Fresh-Session Handoff)
@@ -19,12 +19,7 @@ Determine:
 - `board` and `active_card_id` (if a Kanban project board / milestone card is active).
 - `key_files`: exact absolute or project-relative paths to `.superpowers/attachments/IDEA.MD`, `.superpowers/attachments/DESIGN.MD`, `.superpowers/attachments/PLAN.MD`, and any actively edited files.
 
-### Step 2: Persist Durable Knowledge to Mnemosyne (If Installed)
-Before writing the handoff file, if Mnemosyne memory tools are available:
-- Store **durable, long-lived knowledge** only: approved architectural decisions, user preferences/constraints, hard-won debugging root causes, and project conventions.
-- Do **NOT** store transient chat noise, temporary TODOs, or routine progress logs in Mnemosyne — those belong in the handoff file or Kanban card comments.
-
-### Step 3: Distill Complete Working State into `HANDOFF-YYYY-MM-DD_HHMMSS.md`
+### Step 2: Distill Complete Working State into `HANDOFF-YYYY-MM-DD_HHMMSS.md`
 Call `superpowers_session_handoff(action="create", ...)` with thorough, high-signal markdown in `content` (handoff files on disk have **no** 10 KB limit; the next session reads the file in full via `read_file`):
 1. **Project & Goal Snapshot** — what the project does, current milestone, and active branch/HEAD commit.
 2. **Verified Decisions & Constraints** — non-negotiable user decisions and architectural rules so the next session never re-asks settled questions.
@@ -39,7 +34,7 @@ The tool automatically:
 - Marks the handoff pending for auto-load on turn 1 of the next fresh chat session in this project, and
 - **Hard-locks the current `session_id`** (immediately or via the `post_tool_call` hook when `session_lock` is `locking_on_return`) so any accidental follow-up message in this window is blocked before inference with a reminder to open a new session.
 
-### Step 4: Brief Closing Confirmation
+### Step 3: Brief Closing Confirmation
 Do **not** call any more tools after `superpowers_session_handoff(action="create", ...)`. Reply concisely with:
 - The saved handoff filename (`HANDOFF-YYYY-MM-DD_HHMMSS.md`),
 - Which active stage skill(s) (`skills_to_load`) the next session will load,
@@ -52,4 +47,4 @@ Do **not** call any more tools after `superpowers_session_handoff(action="create
 When the user runs `superpowers:refresh-session resume` or `/refresh-session resume`:
 1. If they did not specify a filename, call `superpowers_session_handoff(action="list")` and display the available timestamped handoff files (newest first, with date/time, `stage`, `status`, and `summary`) and ask which one to load.
 2. Once chosen (or if they passed a filename directly), call `superpowers_session_handoff(action="load", handoff=...)`.
-3. Load the returned `skills_to_load` via `skill_view(...)`, recall relevant conventions from Mnemosyne if installed, and continue from the handoff's **Exact First Step**.
+3. Load the returned `skills_to_load` via `skill_view(...)` and continue from the handoff's **Exact First Step**.

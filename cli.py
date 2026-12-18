@@ -543,14 +543,6 @@ def _print_setup_recommendations(
                     f"hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}",
                 ],
             )
-            + "\n\n"
-            + _format_cmd_block(
-                f"To install mnemosyne on '{reviewer_name}' (optional) run:",
-                [
-                    "mnemosyne-hermes install",
-                    f"hermes -p {reviewer_name} config set memory.provider mnemosyne",
-                ],
-            )
         )
     else:
         if not _hermes.plugin_installed("superpowers", profile=reviewer_name):
@@ -559,17 +551,6 @@ def _print_setup_recommendations(
                 + _format_cmd_block(
                     f"To install superpowers on '{reviewer_name}' run:",
                     [f"hermes -p {reviewer_name} plugins install {_SUPERPOWERS_REPO}"],
-                )
-            )
-        if not _hermes.plugin_installed("mnemosyne", profile=reviewer_name):
-            notes.append(
-                f"[TIP]  Reviewer profile '{reviewer_name}' does not have 'mnemosyne' installed.\n"
-                + _format_cmd_block(
-                    f"To install mnemosyne on '{reviewer_name}' run:",
-                    [
-                        "mnemosyne-hermes install",
-                        f"hermes -p {reviewer_name} config set memory.provider mnemosyne",
-                    ],
                 )
             )
         if _hermes.plugin_installed("calling-mom", profile=reviewer_name):

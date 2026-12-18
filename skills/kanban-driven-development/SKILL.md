@@ -42,5 +42,4 @@ Every implementation card stays on the **same card** through all retries and rev
 - Use `superpowers_plan_status(plan_slug=...)` to check card progress and whether `ready_for_decision` is `true`.
 - When `[Final Review]` reaches `done` and `[Decision]` is ready:
   - Do **NOT** auto-merge, auto-push, open a PR, or delete the worktree.
-  - Record any durable, high-signal architectural lessons from the run in Mnemosyne (never routine execution chatter).
   - Invoke `skill_view("superpowers:finishing-a-development-branch")` in chat to present the 4 explicit choices to your human partner and complete the `[Decision]` card once they decide.
