@@ -1223,28 +1223,45 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
         sc.commit()
         sc.close()
 
+    from datetime import datetime as _dt
+
+    t_c1_start = _dt(2026, 12, 18, 12, 0, 0).timestamp()
+    t_c1_end = _dt(2026, 12, 18, 12, 10, 0).timestamp()
+    t_c2_start = _dt(2026, 12, 18, 12, 20, 0).timestamp()
+    t_c2_end = _dt(2026, 12, 18, 12, 25, 0).timestamp()
+    t_c3_start = _dt(2026, 12, 18, 13, 0, 0).timestamp()
+    t_c3_end = _dt(2026, 12, 18, 13, 10, 0).timestamp()
+
+    sid_w1 = "local-111111111111"
+    sid_r1 = "local-222222222222"
+    sid_c2 = "local-aaaaaaaaaaaa"
+    sid_c3 = "local-333333333333"
+
     coder_db = coder_dir / "state.db"
     rev_db = rev_dir / "state.db"
     _make_state_db(
         coder_db,
-        [("s_w1", "deepseek-flash", 100000, 40000, 5000000, 1000), ("s_self", "deepseek-flash", 20000, 1000, 100000, 0)],
+        [(sid_w1, "deepseek-flash", 100000, 40000, 5000000, 1000), (sid_c2, "deepseek-flash", 20000, 1000, 100000, 0)],
         [
-            ("s_w1", "assistant", json.dumps([{"function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py alpha"}'}}])),
-            ("s_w1", "assistant", json.dumps([{"function": {"name": "kanban_complete", "arguments": '{"summary": "done"}'}}])),
+            (sid_w1, "assistant", json.dumps([{"function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py alpha"}'}}])),
+            (sid_w1, "assistant", json.dumps([{"function": {"name": "kanban_complete", "arguments": '{"summary": "done"}'}}])),
         ],
     )
     _make_state_db(
         rev_db,
-        [("s_r1", "gpt-6.3-astra", 55000, 1800, 350000, 20)],
+        [(sid_r1, "gpt-6.3-astra", 55000, 1800, 350000, 20)],
         [],
     )
 
     (coder_dir / "logs" / "errors.log").write_text(
         "\n".join([
-            "2026-12-18 12:00:00 WARNING agent.tool_executor: Tool terminal returned error (5.0s): FAILED test_x",
-            "2026-12-18 12:01:00 WARNING agent.tool_executor: Tool kanban_complete returned error (180.0s): verify running: `python3 scripts/verify64.py alpha`",
-            "2026-12-18 12:02:00 WARNING hermes.lint.lsp: lsp[ty] fresh diagnostics timed out for backend/app/a.py",
-            "2026-12-18 12:03:00 WARNING agent.stream_diag: Stream drop on attempt 1/3",
+            f"2026-12-18 12:01:00,000 WARNING [{sid_w1}] agent.tool_executor: Tool terminal returned error (5.0s): FAILED test_x",
+            f"2026-12-18 12:05:00,000 WARNING [{sid_w1}] agent.tool_executor: Tool kanban_complete returned error (180.0s): verify running: `python3 scripts/verify64.py alpha`",
+            "2026-12-18 12:06:00,000 WARNING hermes.lint.lsp: lsp[ty] fresh diagnostics timed out for backend/app/a.py",
+            "2026-12-18 12:22:00,000 WARNING agent.stream_diag: Stream drop on attempt 1/3",
+            # Card 3 lines (must be excluded when diagnosing cards 1-2!)
+            f"2026-12-18 13:02:00,000 ERROR [{sid_c3}] agent.tool_executor: Card 3 unrelated error",
+            "2026-12-18 13:05:00,000 WARNING hermes.lint.lsp: lsp[ty] fresh diagnostics timed out for backend/app/card3.py",
         ]) + "\n",
         encoding="utf-8",
     )
@@ -1286,22 +1303,23 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
         assignee="coder",
     )
     conn.execute(
-        "INSERT INTO task_runs VALUES (1, ?, 'coder', 'review_requested', NULL, 'ok', 1000, 1600)", (c1,)
+        "INSERT INTO task_runs VALUES (1, ?, 'coder', 'review_requested', NULL, 'ok', ?, ?)", (c1, t_c1_start, t_c1_end)
     )
     conn.execute(
-        "INSERT INTO task_runs VALUES (2, ?, 'reviewer', 'completed', NULL, 'approved', 1610, 1730)", (c1,)
+        "INSERT INTO task_runs VALUES (2, ?, 'reviewer', 'completed', NULL, 'approved', ?, ?)", (c1, t_c1_end + 10, t_c1_end + 130)
     )
     # Card 2 has a self-review run by coder!
     conn.execute(
-        "INSERT INTO task_runs VALUES (3, ?, 'coder', 'changes_requested', NULL, 'self review', 2000, 2120)", (c2,)
+        "INSERT INTO task_runs VALUES (3, ?, 'coder', 'changes_requested', NULL, 'self review', ?, ?)", (c2, t_c2_start, t_c2_end)
     )
     conn.execute(
-        "INSERT INTO task_runs VALUES (4, ?, 'coder', 'review_requested', NULL, 'card 3', 3000, 3120)", (c3,)
+        "INSERT INTO task_runs VALUES (4, ?, 'coder', 'review_requested', NULL, 'card 3', ?, ?)", (c3, t_c3_start, t_c3_end)
     )
     conn.commit()
-    fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(coder_db), "session_id": "s_w1"}, run_id=1)
-    fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(rev_db), "session_id": "s_r1"}, run_id=2)
-    fake_hermes_env.db._record_event(conn, c2, "owner_admitted", {"db": str(coder_db), "session_id": "s_self"}, run_id=3)
+    fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(coder_db), "session_id": sid_w1}, run_id=1)
+    fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(rev_db), "session_id": sid_r1}, run_id=2)
+    fake_hermes_env.db._record_event(conn, c2, "owner_admitted", {"db": str(coder_db), "session_id": sid_c2}, run_id=3)
+    fake_hermes_env.db._record_event(conn, c3, "owner_admitted", {"db": str(coder_db), "session_id": sid_c3}, run_id=4)
 
     rep = activity.diagnose_board(cards="1-2", board="default")
     assert rep["ok"] is True
@@ -1313,13 +1331,33 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     assert "Card 2 run #3" in checks_by_name["self_review_isolation"]["detail"]
     assert checks_by_name["reviewer_model_isolation"]["status"] == "OK"
     assert checks_by_name["calling_mom_verify_gate"]["status"] == "WARN"
+    # Card-scoped errors.log: Card 3's error & lsp timeout at 13:02-13:05 are excluded!
+    assert rep["error_audit"]["scoped"] is True
     assert rep["error_audit"]["actionable_counts"] == {"lsp_timeout": 1, "stream_drop": 1}
     assert rep["error_audit"]["benign_counts"] == {"tdd_terminal_exit": 1, "verify_poll": 1}
 
     txt = activity.format_diagnose_report(rep)
     assert "Card 1" in txt and "Card 2" in txt and "Card 3" not in txt
+    assert "Error Log Audit (card-scoped)" in txt
     assert "[FAIL] self_review_isolation" in txt
-    assert "lsp_timeout=1" in txt
+    assert "lsp_timeout=1" in txt and "card3.py" not in txt
+
+    # Missing/truncated errors.log is OK (no crash, status OK, clear note)
+    (coder_dir / "logs" / "errors.log").write_text(
+        f"2026-12-18 14:00:00,000 WARNING [{sid_c3}] agent.tool_executor: Later session only\n",
+        encoding="utf-8",
+    )
+    rep_trunc = activity.diagnose_board(cards="1-2", board="default")
+    assert rep_trunc["ok"] is True
+    chk_trunc = {ch["name"]: ch for ch in rep_trunc["checks"]}
+    assert chk_trunc["error_log_health"]["status"] == "OK"
+    assert "truncated" in rep_trunc["error_audit"]["truncated_note"].lower()
+
+    (coder_dir / "logs" / "errors.log").unlink()
+    rep_absent = activity.diagnose_board(cards="1-2", board="default")
+    assert rep_absent["ok"] is True
+    chk_absent = {ch["name"]: ch for ch in rep_absent["checks"]}
+    assert chk_absent["error_log_health"]["status"] == "OK"
 
     # CLI subcommand wiring
     parser = argparse.ArgumentParser()

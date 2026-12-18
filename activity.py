@@ -1281,6 +1281,8 @@ def on_post_tool_call(
 _TASK_NUM_RE = re.compile(r"\[Task\s+(\d+)/", re.I)
 _VERIFY_CMD_LINE_RE = re.compile(r"(?im)^\s*verify\s*:\s*(.+?)\s*$")
 _FULL_VERIFY_CALL_RE = re.compile(r"python3?\s+scripts/verify\S*\.py\s+[a-z0-9_-]+", re.I)
+_LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:[.,]\d+)?\s+")
+_LOG_SID_RE = re.compile(r"\[\s*([a-z0-9_-]+-[0-9a-f]{12,})\s*\]", re.I)
 
 
 def parse_card_spec(spec: str | None) -> set[int] | None:
@@ -1339,31 +1341,111 @@ def _classify_error_log_line(line: str) -> tuple[str, bool]:
     return "other_warning", True
 
 
-def _audit_error_logs(profiles: list[str], *, tail_lines: int = 400) -> dict[str, Any]:
-    """Scan ``errors.log`` across given profiles and separate actionable findings from benign noise."""
+def _parse_log_line_ts(line: str) -> float | None:
+    """Parse leading ``YYYY-MM-DD HH:MM:SS`` log timestamp into local epoch seconds (matching Python logging)."""
+    m = _LOG_TS_RE.match(line)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return None
+
+
+def _ts_in_windows(ts: float | None, windows: list[tuple[float, float]]) -> bool:
+    if ts is None or not windows:
+        return False
+    return any(lo <= ts <= hi for lo, hi in windows)
+
+
+def _audit_error_logs(
+    profiles: list[str],
+    *,
+    tail_lines: int = 400,
+    scoped: bool = False,
+    run_windows: list[tuple[float, float]] | None = None,
+    session_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Scan ``errors.log`` (plus rotated backups when card-scoped) and separate actionable vs benign lines.
+
+    When ``scoped=True``, only lines belonging to the selected cards are included:
+    - Session-tagged lines (``[local-<sid>]``) must match ``session_ids``.
+    - Untagged lines (e.g. ``hermes.lint.lsp``) must fall inside one of ``run_windows``.
+    Missing, empty, or truncated error logs are handled gracefully without errors.
+    """
     seen_paths: set[Path] = set()
     scanned: list[dict[str, Any]] = []
     actionable_counts: dict[str, int] = {}
     benign_counts: dict[str, int] = {}
     samples: list[dict[str, str]] = []
+    windows = list(run_windows or [])
+    sids = set(session_ids or set())
+    max_win_end = max((hi for _, hi in windows), default=None)
+    earliest_seen_ts: float | None = None
+    matched_lines = 0
 
     for prof in profiles:
         p_name = str(prof or "").strip()
         if not p_name:
             continue
         try:
-            log_path = (_hermes.profile_dir(p_name) / "logs" / "errors.log").resolve()
+            logs_dir = (_hermes.profile_dir(p_name) / "logs").resolve()
         except Exception:
             continue
-        if log_path in seen_paths or not log_path.is_file():
+        # Read rotated backups oldest -> newest when card-scoped so older cards stay covered
+        candidates = (
+            [logs_dir / "errors.log.2", logs_dir / "errors.log.1", logs_dir / "errors.log"]
+            if scoped
+            else [logs_dir / "errors.log"]
+        )
+        all_lines: list[str] = []
+        primary_path = logs_dir / "errors.log"
+        if primary_path in seen_paths:
             continue
-        seen_paths.add(log_path)
-        try:
-            all_lines = [ln for ln in log_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
-        except OSError:
+        found_any = False
+        for lp in candidates:
+            if not lp.is_file():
+                continue
+            found_any = True
+            try:
+                all_lines.extend(ln for ln in lp.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip())
+            except OSError:
+                continue
+        if not found_any:
             continue
-        window = all_lines[-max(1, int(tail_lines)) :]
-        scanned.append({"profile": p_name, "path": str(log_path), "lines_scanned": len(window), "total_lines": len(all_lines)})
+        seen_paths.add(primary_path)
+
+        if scoped:
+            selected_lines: list[str] = []
+            prev_matched = False
+            for ln in all_lines:
+                ts = _parse_log_line_ts(ln)
+                if ts is not None and (earliest_seen_ts is None or ts < earliest_seen_ts):
+                    earliest_seen_ts = ts
+                if ts is None:
+                    # Continuation line (e.g. multiline traceback) inherits previous entry's match
+                    if prev_matched:
+                        selected_lines.append(ln)
+                    continue
+                m_sid = _LOG_SID_RE.search(ln)
+                if m_sid:
+                    keep = m_sid.group(1) in sids
+                else:
+                    keep = _ts_in_windows(ts, windows)
+                prev_matched = keep
+                if keep:
+                    selected_lines.append(ln)
+            window = selected_lines[-max(1, int(tail_lines)) :]
+        else:
+            window = all_lines[-max(1, int(tail_lines)) :]
+
+        matched_lines += len(window)
+        scanned.append({
+            "profile": p_name,
+            "path": str(primary_path),
+            "lines_scanned": len(window),
+            "total_lines": len(all_lines),
+        })
         for ln in window:
             cat, is_act = _classify_error_log_line(ln)
             if is_act:
@@ -1373,8 +1455,18 @@ def _audit_error_logs(profiles: list[str], *, tail_lines: int = 400) -> dict[str
             else:
                 benign_counts[cat] = benign_counts.get(cat, 0) + 1
 
+    truncated_note = ""
+    if scoped and windows and matched_lines == 0:
+        if not scanned or all(f["total_lines"] == 0 for f in scanned):
+            truncated_note = "errors.log absent or empty (OK)"
+        elif earliest_seen_ts is not None and max_win_end is not None and earliest_seen_ts > max_win_end:
+            truncated_note = "errors.log starts after selected card window (logs were truncated/rotated; OK)"
+
     return {
+        "scoped": scoped,
         "files": scanned,
+        "matched_lines": matched_lines,
+        "truncated_note": truncated_note,
         "actionable_counts": actionable_counts,
         "benign_counts": benign_counts,
         "actionable_samples": samples,
@@ -1514,6 +1606,8 @@ def diagnose_board(
     dup_pre_handoff_verify: list[str] = []
     stray_overrides: list[str] = []
     protected_issues: list[str] = []
+    selected_run_windows: list[tuple[float, float]] = []
+    selected_session_ids: set[str] = set()
 
     with _hermes.connect_board(board) as conn:
         all_tasks = _hermes.list_tasks(conn)
@@ -1599,7 +1693,13 @@ def diagnose_board(
                     timed_out_runs.append(f"Card {num} run #{rid} ({prof}): {err_txt or outcome}")
 
                 dur = max(0.0, float(rd.get("ended_at") or now_ts) - float(rd.get("started_at") or now_ts))
+                if rd.get("started_at"):
+                    st_epoch = float(rd["started_at"])
+                    en_epoch = float(rd.get("ended_at") or now_ts)
+                    selected_run_windows.append((st_epoch - 5.0, max(st_epoch, en_epoch) + 5.0))
                 dbp, sid = run_admit.get((t.id, rid), ("", ""))
+                if sid:
+                    selected_session_ids.add(sid)
                 tok = sess_tokens.get((dbp, sid), {"model": "", "in": 0, "out": 0, "cache_read": 0})
                 mod_name = str(tok.get("model") or "")
                 mod_l = mod_name.lower()
@@ -1747,16 +1847,25 @@ def diagnose_board(
         },
     ]
 
-    error_audit = _audit_error_logs([cur_prof, rev_prof, "default"], tail_lines=error_tail)
+    error_audit = _audit_error_logs(
+        [cur_prof, rev_prof, "default"],
+        tail_lines=error_tail,
+        scoped=(card_filter is not None),
+        run_windows=selected_run_windows,
+        session_ids=selected_session_ids,
+    )
     act_total = sum(error_audit["actionable_counts"].values())
+    if error_audit.get("truncated_note"):
+        err_detail = error_audit["truncated_note"]
+    elif act_total > 0:
+        err_detail = f"{act_total} actionable warning/error line(s) across {len(error_audit['files'])} error log(s)"
+    else:
+        scope_lbl = "matching selected card(s)" if card_filter is not None else f"across {len(error_audit['files'])} error log(s)"
+        err_detail = f"0 actionable errors ({scope_lbl})"
     checks.append({
         "name": "error_log_health",
         "status": "WARN" if act_total > 0 else "OK",
-        "detail": (
-            f"{act_total} actionable warning/error line(s) across {len(error_audit['files'])} error log(s)"
-            if act_total > 0
-            else f"0 actionable errors across {len(error_audit['files'])} error log(s)"
-        ),
+        "detail": err_detail,
     })
 
     return {
@@ -1820,14 +1929,18 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
         lines.append(f"  [{chk['status']:<4}] {chk['name']:<26} {chk['detail']}")
 
     ea = report.get("error_audit") or {}
-    lines.append("\n=== Error Log Audit ===")
-    if not ea.get("files"):
-        lines.append("  No errors.log files found.")
+    scope_hdr = " (card-scoped)" if ea.get("scoped") else ""
+    lines.append(f"\n=== Error Log Audit{scope_hdr} ===")
+    if ea.get("truncated_note"):
+        lines.append(f"  Note       : {ea['truncated_note']}")
+    elif not ea.get("files"):
+        lines.append("  No errors.log files found (OK).")
     else:
         act = ea.get("actionable_counts") or {}
         ben = ea.get("benign_counts") or {}
         act_str = ", ".join(f"{k}={v}" for k, v in sorted(act.items())) or "none"
         ben_str = ", ".join(f"{k}={v}" for k, v in sorted(ben.items())) or "none"
+        lines.append(f"  Matched    : {ea.get('matched_lines', 0)} line(s)")
         lines.append(f"  Actionable : {act_str}")
         lines.append(f"  Benign/TDD : {ben_str}")
         for smp in (ea.get("actionable_samples") or [])[:8]:
