@@ -710,9 +710,44 @@ def scope_profile(profile: str | None):
         reset_hermes_home_override(token)
 
 
+def _has_frozen_worker_config() -> bool:
+    """True when running inside a Hermes managed worker whose ``load_config()`` is frozen."""
+    try:
+        from agent.safe_worker_policy import worker_config_snapshot
+
+        if worker_config_snapshot() is not None:
+            return True
+    except Exception:
+        pass
+    try:
+        from hermes_cli.config import _worker_config_snapshot
+
+        return _worker_config_snapshot() is not None
+    except Exception:
+        return False
+
+
 def load_profile_config(profile: str | None = None) -> dict[str, Any]:
-    """Load config.yaml for a specific Hermes profile (or the active profile when None)."""
-    with scope_profile(profile):
+    """Load config.yaml for a specific Hermes profile (or the active profile when None).
+
+    Inside a managed worker, Hermes binds a process-wide frozen config snapshot so
+    ``load_config()`` always returns the active worker's config even under ``scope_profile``.
+    For cross-profile reads in that environment (e.g., ``reviewer`` inspecting the assignee's
+    ``deepseek_offpeak_only`` and default model), read the target profile's ``config.yaml``
+    directly via ``read_user_config_raw``.
+    """
+    requested = (profile or "").strip()
+    if requested and requested.lower() != current_profile().lower() and _has_frozen_worker_config():
+        try:
+            from hermes_cli.config import read_user_config_raw
+            from hermes_cli.profiles import get_profile_dir
+
+            cfg_path = Path(get_profile_dir(requested)) / "config.yaml"
+            data = read_user_config_raw(cfg_path)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            pass
+    with scope_profile(requested or None):
         return load_config()
 
 

@@ -1070,3 +1070,49 @@ def test_reviewer_exit_schedules_deepseek_card_during_peak_and_skips_mom_or_non_
         status="ok",
     )
     assert fake_hermes_env.db.get_task(conn, c3).status == "scheduled"
+
+
+def test_load_profile_config_bypasses_frozen_managed_worker_snapshot(monkeypatch, tmp_path):
+    """Inside a managed worker, Hermes freezes load_config() to the active worker's snapshot.
+
+    Cross-profile reads (e.g., reviewer reading assignee's deepseek_offpeak_only and model)
+    must read the target profile's config.yaml directly rather than returning reviewer's snapshot.
+    """
+    import sys
+    import types
+    import _hermes
+
+    reviewer_cfg = {"model": {"provider": "openai-codex", "default": "gpt-6.3-astra"}}
+    coder_dir = tmp_path / "profiles" / "coder"
+    coder_dir.mkdir(parents=True)
+    coder_cfg_path = coder_dir / "config.yaml"
+    coder_cfg_path.write_text("model:\n  provider: deepseek\n  default: deepseek-flash\n", encoding="utf-8")
+    coder_cfg = {
+        "model": {"provider": "deepseek", "default": "deepseek-flash"},
+        "superpowers": {"deepseek_offpeak_only": True},
+    }
+
+    fake_cfg_mod = types.ModuleType("hermes_cli.config")
+    fake_cfg_mod._worker_config_snapshot = lambda: dict(reviewer_cfg)
+    fake_cfg_mod.load_config = lambda: dict(reviewer_cfg)
+    fake_cfg_mod.read_user_config_raw = lambda path=None: dict(coder_cfg) if path == coder_cfg_path else {}
+
+    fake_prof_mod = types.ModuleType("hermes_cli.profiles")
+    fake_prof_mod.get_profile_dir = lambda name: coder_dir if name == "coder" else tmp_path / "profiles" / name
+
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_pkg.config = fake_cfg_mod
+    fake_pkg.profiles = fake_prof_mod
+
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", fake_cfg_mod)
+    monkeypatch.setitem(sys.modules, "hermes_cli.profiles", fake_prof_mod)
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "reviewer")
+    monkeypatch.setattr(_hermes, "load_config", lambda: dict(reviewer_cfg))
+
+    # Same-profile read still uses active worker config
+    assert _hermes.load_profile_config("reviewer") == reviewer_cfg
+    # Cross-profile read bypasses frozen snapshot and returns coder's real config
+    got = _hermes.load_profile_config("coder")
+    assert got["model"]["provider"] == "deepseek"
+    assert got["superpowers"]["deepseek_offpeak_only"] is True
