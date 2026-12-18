@@ -136,7 +136,19 @@ def _build_chat_bootstrap(skills_dir: str) -> str:
     return "\n".join(parts)
 
 
-def _build_implementer_bootstrap(skills_dir: str) -> str:
+def _build_implementer_bootstrap(skills_dir: str, *, calling_mom_verify_gate: bool = False) -> str:
+    verify_step = (
+        '4. **Verify & Handoff:** Validate modified code with fast targeted tests during TDD '
+        '(`skill_view("superpowers:verification-before-completion")`). When the card has a `verify:` line, '
+        'commit in `HERMES_KANBAN_WORKSPACE` and call `kanban_complete` with commit SHAs so `calling-mom` '
+        'executes the `verify:` gate once; run the card verification command directly when a card lacks a '
+        '`verify:` line, reserving the full whole-repository suite for `[Final Review]`.'
+        if calling_mom_verify_gate
+        else '4. **Verify & Handoff:** Run this card\'s verification command and targeted tests for modified '
+        'modules (`skill_view("superpowers:verification-before-completion")`), reserving the full '
+        'whole-repository suite for `[Final Review]`. Commit in `HERMES_KANBAN_WORKSPACE` and call '
+        '`kanban_complete` with commit SHAs and test results.'
+    )
     return "\n".join([
         "<EXTREMELY_IMPORTANT>",
         f"{BOOTSTRAP_MARKER} (role: kanban-implementer)",
@@ -147,7 +159,7 @@ def _build_implementer_bootstrap(skills_dir: str) -> str:
         "1. **Context:** Use the brief and prior comments already in the initial prompt. Call `kanban_show(task_id=...)` only to inspect a different card. Read only cited line ranges of large spec or plan files.",
         "2. **Memory:** Recall project conventions from Mnemosyne when relevant. Store only durable architectural facts.",
         '3. **TDD:** Follow `skill_view("superpowers:test-driven-development")` (RED -> fail -> minimal GREEN -> pass) and `skill_view("superpowers:systematic-debugging")` on failures.',
-        '4. **Verify & Handoff:** Run this card\'s verification command and targeted tests for modified modules (`skill_view("superpowers:verification-before-completion")`), reserving the full whole-repository suite for `[Final Review]`. Commit in `HERMES_KANBAN_WORKSPACE` and call `kanban_complete` with commit SHAs and test results.',
+        verify_step,
         "5. **Calling Mom:** Follow pre-flight `HOLD`, `verify:` results, and Mom advice. Call `second_opinion` or `kanban_block(kind='needs_input')` when blocked on a design or review conflict.",
         "6. **Runtime:** Run commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook) and stop temporary processes before exit.",
         "</EXTREMELY_IMPORTANT>",
@@ -198,6 +210,7 @@ def build_role_bootstraps(skills_dir: str) -> dict[str, str]:
 def make_pre_llm_hook(skills_dir: str, *, ctx: Any = None):
     """Create the ``pre_llm_call`` hook with module-cached static role prefixes."""
     cached = build_role_bootstraps(skills_dir)
+    cached_impl_cm = _build_implementer_bootstrap(skills_dir, calling_mom_verify_gate=True)
     started_sessions: set[str] = set()
 
     def pre_llm_call(
@@ -273,7 +286,12 @@ def make_pre_llm_hook(skills_dir: str, *, ctx: Any = None):
                         )
                 except Exception as exc:
                     logger.warning("superpowers: activity pre_llm logging failed for %s: %s", task_id, exc)
-            return {"context": cached[role]} if is_first_turn else None
+            if not is_first_turn:
+                return None
+            if role == "implementer":
+                cm_verify, _ = config.resolve_calling_mom_verify_gate(raw_cfg)
+                return {"context": cached_impl_cm if cm_verify else cached["implementer"]}
+            return {"context": cached[role]}
 
         # Interactive Chat Controller
         sid = str(session_id or "").strip()

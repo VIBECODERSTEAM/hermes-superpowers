@@ -9,6 +9,7 @@ DEFAULTS: dict[str, Any] = {
     "worker_review_failures_before_mom": 2,
     "mom_failures_after_advice_before_human": 2,
     "deepseek_offpeak_only": False,
+    "calling_mom_verify_gate": "auto",
 }
 
 _DEFAULT_VERIFY_ALLOW = [
@@ -75,7 +76,59 @@ def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[st
         cfg["worker_review_failures_before_mom"] = DEFAULTS["worker_review_failures_before_mom"]
     if cfg["mom_failures_after_advice_before_human"] < 1:
         cfg["mom_failures_after_advice_before_human"] = DEFAULTS["mom_failures_after_advice_before_human"]
+    raw_gate = section.get("calling_mom_verify_gate") if isinstance(section, dict) else None
+    if isinstance(raw_gate, bool):
+        cfg["calling_mom_verify_gate"] = "on" if raw_gate else "off"
+    else:
+        norm_gate = str(cfg.get("calling_mom_verify_gate") or "auto").strip().lower()
+        if norm_gate in {"on", "true", "yes", "1"}:
+            cfg["calling_mom_verify_gate"] = "on"
+        elif norm_gate in {"off", "false", "no", "0"}:
+            cfg["calling_mom_verify_gate"] = "off"
+        else:
+            cfg["calling_mom_verify_gate"] = "auto"
     return cfg
+
+
+def resolve_calling_mom_verify_gate(
+    raw_config: dict[str, Any] | None = None,
+    *,
+    profile: str | None = None,
+) -> tuple[bool, str]:
+    """Return ``(enabled, source)`` for delegating a card's ``verify:`` gate to ``calling-mom``.
+
+    - ``"on"``  -> ``(True, "config")``
+    - ``"off"`` -> ``(False, "config")``
+    - ``"auto"`` (default) -> True when ``calling-mom`` is installed (active or default profile)
+      and not disabled in ``plugins.disabled``; False otherwise so Superpowers stays self-consistent.
+    """
+    try:
+        from . import _hermes
+    except ImportError:
+        import _hermes
+
+    if raw_config is None:
+        raw_config = _hermes.load_profile_config(profile) if profile else _hermes.load_config()
+    sp = load_superpowers_config(raw_config)
+    mode = sp["calling_mom_verify_gate"]
+    if mode == "on":
+        return True, "config"
+    if mode == "off":
+        return False, "config"
+
+    plugins_cfg = raw_config.get("plugins") if isinstance(raw_config, dict) else None
+    disabled = plugins_cfg.get("disabled") if isinstance(plugins_cfg, dict) else None
+    if isinstance(disabled, list) and any(str(x).strip().lower() == "calling-mom" for x in disabled):
+        return False, "auto (calling-mom disabled)"
+
+    target_prof = (profile or "").strip() or None
+    installed = bool(
+        _hermes.plugin_installed("calling-mom", profile=target_prof)
+        or _hermes.plugin_installed("calling-mom", profile="default")
+    )
+    if installed:
+        return True, "auto (calling-mom installed)"
+    return False, "auto (standalone)"
 
 
 def read_calling_mom_routes(raw_config: dict[str, Any] | None = None) -> dict[str, Any]:

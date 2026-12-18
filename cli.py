@@ -56,6 +56,12 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         help="Defer next DeepSeek worker card during peak hours (Mon-Fri 01:00-04:00 & 06:00-10:00 UTC) on reviewer exit (default: off)",
     )
     sp_setup.add_argument(
+        "--calling-mom-verify-gate",
+        choices=["auto", "on", "off", "true", "false"],
+        default=None,
+        help="Delegate card verify: execution to calling-mom on kanban_complete instead of manual worker runs (auto/on/off; default: auto)",
+    )
+    sp_setup.add_argument(
         "--non-interactive",
         action="store_true",
         help="Apply flags without interactive prompts",
@@ -104,6 +110,8 @@ def _cmd_status() -> int:
     print(
         f"  DeepSeek off-peak  : {'on (Mon-Fri 01-04 & 06-10 UTC peak)' if sp['deepseek_offpeak_only'] else 'off'}"
     )
+    cm_v_on, cm_v_src = config.resolve_calling_mom_verify_gate(raw)
+    print(f"  Calling Mom verify : {'on' if cm_v_on else 'off'} ({cm_v_src})")
     skills_dir = _skills_root()
     if (skills_dir / "using-superpowers" / "SKILL.md").is_file():
         bs = bootstrap.build_role_bootstraps(str(skills_dir))
@@ -352,12 +360,24 @@ def _prompt_int(label: str, current: int, *, minimum: int, ask: Callable[[str], 
         return current
 
 
+def _prompt_choice(label: str, current: str, choices: tuple[str, ...], ask: Callable[[str], str]) -> str:
+    ans = _safe_ask(ask, f"{label} ({'/'.join(choices)}) [{current}]: ").strip().lower()
+    if not ans:
+        return current
+    if ans in {"y", "yes", "true", "1"} and "on" in choices:
+        return "on"
+    if ans in {"n", "no", "false", "0"} and "off" in choices:
+        return "off"
+    return ans if ans in choices else current
+
+
 def _has_explicit_flags(args: Any) -> bool:
     flag_attrs = (
         "mom",
         "worker_fails_before_mom",
         "mom_fails_before_human",
         "deepseek_offpeak_only",
+        "calling_mom_verify_gate",
     )
     return any(getattr(args, a, None) is not None for a in flag_attrs)
 
@@ -681,6 +701,12 @@ def run_setup(
                 bool(sp_cur["deepseek_offpeak_only"]),
                 ask=ask,
             )
+            sp_updates["calling_mom_verify_gate"] = _prompt_choice(
+                "Delegate card verify: gate to calling-mom (skip duplicate manual run)",
+                str(sp_cur["calling_mom_verify_gate"]),
+                ("auto", "on", "off"),
+                ask=ask,
+            )
 
         elif args is not None and _has_explicit_flags(args):
             if args.mom is not None:
@@ -699,6 +725,11 @@ def run_setup(
                 sp_updates["mom_failures_after_advice_before_human"] = int(args.mom_fails_before_human)
             if getattr(args, "deepseek_offpeak_only", None) is not None:
                 sp_updates["deepseek_offpeak_only"] = str(args.deepseek_offpeak_only).strip().lower() in {"on", "true"}
+            if getattr(args, "calling_mom_verify_gate", None) is not None:
+                raw_v = str(args.calling_mom_verify_gate).strip().lower()
+                sp_updates["calling_mom_verify_gate"] = (
+                    "on" if raw_v in {"on", "true"} else ("off" if raw_v in {"off", "false"} else "auto")
+                )
 
     except SetupCancelled:
         say("\nSetup cancelled; no changes written.")
@@ -740,12 +771,15 @@ def run_setup(
         else "(unset)"
     )
     offpeak_str = "on" if eff_sp["deepseek_offpeak_only"] else "off"
+    cm_v_on, cm_v_src = config.resolve_calling_mom_verify_gate(prof_raw, profile=target_profile)
+    cm_v_str = f"{'on' if cm_v_on else 'off'} ({cm_v_src})"
     say(
         f"Saved Superpowers config for profile '{target_profile}' "
         f"(Mom takeover: {eff_mom_str}; "
         f"thresholds: {eff_sp['worker_review_failures_before_mom']} worker / "
         f"{eff_sp['mom_failures_after_advice_before_human']} Mom; "
-        f"DeepSeek off-peak only: {offpeak_str})."
+        f"DeepSeek off-peak only: {offpeak_str}; "
+        f"Calling Mom verify gate: {cm_v_str})."
     )
 
     if interactive:

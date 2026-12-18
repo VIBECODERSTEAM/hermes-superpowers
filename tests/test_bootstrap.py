@@ -213,6 +213,47 @@ def test_register_wires_skills_tools_hooks_and_does_not_shadow_using_superpowers
 
     mod.register(mock_ctx)
     assert "using-superpowers" in mock_ctx._skills
+
+
+def test_calling_mom_verify_gate_auto_and_explicit_modes(fake_hermes_env, monkeypatch):
+    import _hermes
+    import bootstrap
+    import config
+
+    hook = bootstrap.make_pre_llm_hook(str(ROOT / "skills"))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_verify1")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    # 1. auto + calling-mom installed in default/launch scope -> delegates verify: gate to calling-mom
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug == "calling-mom" and profile == "default")
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "auto"}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (True, "auto (calling-mom installed)")
+    out_cm = hook(is_first_turn=True)
+    assert "executes the `verify:` gate once" in out_cm["context"]
+    assert "Do not " not in out_cm["context"]
+
+    # 2. auto + calling-mom disabled -> standalone verification instruction
+    fake_hermes_env.config["plugins"] = {"disabled": ["calling-mom"]}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (False, "auto (calling-mom disabled)")
+    out_dis = hook(is_first_turn=True)
+    assert "Run this card's verification command" in out_dis["context"]
+
+    # 3. auto + calling-mom not installed -> standalone verification instruction
+    fake_hermes_env.config.pop("plugins", None)
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: False)
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (False, "auto (standalone)")
+    out_standalone = hook(is_first_turn=True)
+    assert "Run this card's verification command" in out_standalone["context"]
+
+    # 4. explicit on overrides standalone detection; explicit off overrides installed detection
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on"}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (True, "config")
+    assert "executes the `verify:` gate once" in hook(is_first_turn=True)["context"]
+
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug == "calling-mom")
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "off"}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (False, "config")
+    assert "Run this card's verification command" in hook(is_first_turn=True)["context"]
     assert "brainstorming" in mock_ctx._skills
     assert all(isinstance(p, Path) for p in mock_ctx._skills.values())
     assert all(d.strip() for d in mock_ctx._descriptions.values())
@@ -267,7 +308,8 @@ def test_cli_setup_interactive_wizard_picks_mom_takeover_and_thresholds(fake_her
     # 3. worker_review_failures_before_mom: "3"
     # 4. mom_failures_after_advice_before_human: "4"
     # 5. deepseek_offpeak_only: "y"
-    answers = iter(["2", "1", "3", "4", "y"])
+    # 6. calling_mom_verify_gate: "on"
+    answers = iter(["2", "1", "3", "4", "y", "on"])
     spoken: list[str] = []
 
     parser = argparse.ArgumentParser()
@@ -295,6 +337,7 @@ def test_cli_setup_interactive_wizard_picks_mom_takeover_and_thresholds(fake_her
     assert sp["worker_review_failures_before_mom"] == 3
     assert sp["mom_failures_after_advice_before_human"] == 4
     assert sp["deepseek_offpeak_only"] is True
+    assert sp["calling_mom_verify_gate"] == "on"
 
 
 def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively(fake_hermes_env):
@@ -310,6 +353,7 @@ def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively
         "--worker-fails-before-mom", "2",
         "--mom-fails-before-human", "3",
         "--deepseek-offpeak-only", "on",
+        "--calling-mom-verify-gate", "on",
         "--non-interactive",
     ])
     rc = cli.handle_cli(args)
@@ -322,12 +366,16 @@ def test_cli_setup_flags_configure_mom_takeover_and_thresholds_non_interactively
     assert sp["worker_review_failures_before_mom"] == 2
     assert sp["mom_failures_after_advice_before_human"] == 3
     assert sp["deepseek_offpeak_only"] is True
+    assert sp["calling_mom_verify_gate"] == "on"
 
-    args_off = parser.parse_args(["setup", "--deepseek-offpeak-only", "off", "--non-interactive"])
+    args_off = parser.parse_args(["setup", "--deepseek-offpeak-only", "off", "--calling-mom-verify-gate", "off", "--non-interactive"])
     spoken_off: list[str] = []
     assert cli.run_setup(args_off, say=spoken_off.append, interactive=False) == 0
     assert fake_hermes_env.config["superpowers"]["deepseek_offpeak_only"] is False
-    assert "DeepSeek off-peak only: off" in "\n".join(spoken_off)
+    assert fake_hermes_env.config["superpowers"]["calling_mom_verify_gate"] == "off"
+    joined_off = "\n".join(spoken_off)
+    assert "DeepSeek off-peak only: off" in joined_off
+    assert "Calling Mom verify gate: off (config)" in joined_off
 
 
 def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fake_hermes_env, monkeypatch):
@@ -363,8 +411,8 @@ def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fak
     # 0. Profile selector: "2" -> coder ONLY
     # 1. Mom provider: "2" (anthropic)
     # 2. Mom model: "1" (claude-sonnet-5)
-    # 3-5. Optional threshold & off-peak settings (press Enter to keep defaults)
-    answers = iter(["2", "2", "1", "", "", ""])
+    # 3-6. Optional threshold, off-peak & calling-mom verify settings (press Enter to keep defaults)
+    answers = iter(["2", "2", "1", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     # Multi-profile --profiles flag must no longer exist
@@ -410,7 +458,7 @@ def test_cli_setup_with_explicit_p_skips_profile_selector(fake_hermes_env, monke
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # Starts directly at Mom provider (no profile selector prompt!)
-    answers = iter(["1", "1", "", "", ""])
+    answers = iter(["1", "1", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -475,7 +523,7 @@ def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # No extra prompt for creating reviewer — just recommendations!
-    answers = iter(["1", "1", "", "", ""])
+    answers = iter(["1", "1", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -531,7 +579,7 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "", "", ""])
+    answers = iter(["1", "1", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -578,7 +626,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "", "", ""])
+    answers = iter(["1", "1", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -593,7 +641,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     # Case B: calling-mom NOT installed on coder
     installed_by_profile["coder"] = {"superpowers"}
     spoken_b: list[str] = []
-    answers_b = iter(["1", "1", "", "", ""])
+    answers_b = iter(["1", "1", "", "", "", ""])
     rc_b = cli.run_setup(args, ask=lambda _p="": next(answers_b), say=spoken_b.append, interactive=True)
     assert rc_b == 0
     out_b = "\n".join(spoken_b)
@@ -642,3 +690,44 @@ def test_register_loads_cleanly_under_hermes_plugins_namespace_even_when_core_to
         "superpowers_session_handoff",
     }
     assert "using-superpowers" in mock_ctx._skills
+
+
+def test_calling_mom_verify_gate_auto_and_explicit_modes(fake_hermes_env, monkeypatch):
+    import _hermes
+    import bootstrap
+    import config
+
+    hook = bootstrap.make_pre_llm_hook(str(ROOT / "skills"))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_verify1")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    # 1. auto + calling-mom installed in default/launch scope -> delegates verify: gate to calling-mom
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug == "calling-mom" and profile == "default")
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "auto"}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (True, "auto (calling-mom installed)")
+    out_cm = hook(is_first_turn=True)
+    assert "executes the `verify:` gate once" in out_cm["context"]
+    assert "Do not " not in out_cm["context"]
+
+    # 2. auto + calling-mom disabled -> standalone verification instruction
+    fake_hermes_env.config["plugins"] = {"disabled": ["calling-mom"]}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (False, "auto (calling-mom disabled)")
+    out_dis = hook(is_first_turn=True)
+    assert "Run this card's verification command" in out_dis["context"]
+
+    # 3. auto + calling-mom not installed -> standalone verification instruction
+    fake_hermes_env.config.pop("plugins", None)
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: False)
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (False, "auto (standalone)")
+    out_standalone = hook(is_first_turn=True)
+    assert "Run this card's verification command" in out_standalone["context"]
+
+    # 4. explicit on overrides standalone detection; explicit off overrides installed detection
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on"}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (True, "config")
+    assert "executes the `verify:` gate once" in hook(is_first_turn=True)["context"]
+
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug == "calling-mom")
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "off"}
+    assert config.resolve_calling_mom_verify_gate(fake_hermes_env.config) == (False, "config")
+    assert "Run this card's verification command" in hook(is_first_turn=True)["context"]
