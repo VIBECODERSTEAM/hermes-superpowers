@@ -1263,6 +1263,7 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
         "\n".join([
             f"2026-12-18 12:01:00,000 WARNING [{sid_w1}] agent.tool_executor: Tool terminal returned error (5.0s): FAILED test_x",
             f"2026-12-18 12:05:00,000 WARNING [{sid_w1}] agent.tool_executor: Tool kanban_complete returned error (180.0s): verify running: `python3 scripts/verify64.py alpha`",
+            f"2026-12-18 12:11:00,000 WARNING [{sid_r1}] agent.tool_executor: Tool execute_code returned error (0.06s): {{\"status\": \"error\", \"error\": \"BLOCKED: execute_code runs arbitrary local\"}}",
             "2026-12-18 12:06:00,000 WARNING hermes.lint.lsp: lsp[ty] fresh diagnostics timed out for backend/app/a.py",
             "2026-12-18 12:22:00,000 WARNING agent.stream_diag: Stream drop on attempt 1/3",
             # Card 3 lines (must be excluded when diagnosing cards 1-2!)
@@ -1324,6 +1325,8 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     conn.commit()
     fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(coder_db), "session_id": sid_w1}, run_id=1)
     fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(rev_db), "session_id": sid_r1}, run_id=2)
+    fake_hermes_env.db._record_event(conn, c1, "unblocked", {"status": "ready", "reason": "manual"})
+    fake_hermes_env.db.add_comment(conn, c1, "user", "/retry Fix both edge cases")
     fake_hermes_env.db._record_event(conn, c2, "owner_admitted", {"db": str(coder_db), "session_id": sid_c2}, run_id=3)
     fake_hermes_env.db._record_event(conn, c3, "owner_admitted", {"db": str(coder_db), "session_id": sid_c3}, run_id=4)
 
@@ -1340,10 +1343,13 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     # Card-scoped errors.log: Card 3's error & lsp timeout at 13:02-13:05 are excluded!
     assert rep["error_audit"]["scoped"] is True
     assert rep["error_audit"]["actionable_counts"] == {"lsp_timeout": 1, "stream_drop": 1}
-    assert rep["error_audit"]["benign_counts"] == {"tdd_terminal_exit": 1, "verify_poll": 1}
+    assert rep["error_audit"]["benign_counts"] == {"execute_code_blocked": 1, "tdd_terminal_exit": 1, "verify_poll": 1}
 
     txt = activity.format_diagnose_report(rep)
     assert "Card 1" in txt and "Card 2" in txt and "Card 3" not in txt
+    assert "=== Card State & History ===" in txt
+    assert "unblocked -> ready" in txt
+    assert "/retry Fix both edge cases" in txt
     assert "Error Log Audit (card-scoped)" in txt
     assert "[FAIL] self_review_isolation" in txt
     assert "lsp_timeout=1" in txt and "card3.py" not in txt

@@ -1368,6 +1368,8 @@ def _classify_error_log_line(line: str) -> tuple[str, bool]:
         return "patch_retry", False
     if "tool terminal returned error" in low:
         return "tdd_terminal_exit", False
+    if "tool execute_code returned error" in low and "blocked: execute_code" in low:
+        return "execute_code_blocked", False
     if "fresh diagnostics timed out" in low or "hermes.lint.lsp:" in low:
         return "lsp_timeout", True
     if "stream drop" in low or "streaming failed" in low or "agent.stream_diag" in low:
@@ -1646,6 +1648,8 @@ def diagnose_board(
     protected_issues: list[str] = []
     selected_run_windows: list[tuple[float, float]] = []
     selected_session_ids: set[str] = set()
+    card_details: list[dict[str, Any]] = []
+    resolved_board = (board or "").strip() or _hermes.current_board()
 
     with _hermes.connect_board(board) as conn:
         all_tasks = _hermes.list_tasks(conn)
@@ -1731,27 +1735,38 @@ def diagnose_board(
             r_in = r_out = r_cr = 0
             m_in = m_out = m_cr = 0
             w_v64 = r_v64 = 0
+            run_history: list[dict[str, Any]] = []
 
             for rd in runs:
                 rid = int(rd["id"])
                 prof = str(rd.get("profile") or "")
                 outcome = str(rd.get("outcome") or "")
                 err_txt = str(rd.get("error") or "")
+                dur = max(0.0, float(rd.get("ended_at") or now_ts) - float(rd.get("started_at") or now_ts))
+                dbp, sid = run_admit.get((t.id, rid), ("", ""))
+                tok = sess_tokens.get((dbp, sid), {"model": "", "in": 0, "out": 0, "cache_read": 0})
+                mod_name = str(tok.get("model") or "")
+                run_history.append({
+                    "id": rid,
+                    "profile": prof,
+                    "outcome": outcome or "active",
+                    "model": mod_name,
+                    "min": round(dur / 60.0, 1),
+                    "started_at": rd.get("started_at"),
+                    "error": _clean_one_line(err_txt, limit=120) if err_txt else "",
+                    "summary": _clean_one_line(str(rd.get("summary") or ""), limit=130),
+                })
                 if outcome == "reclaimed":
                     continue
                 if outcome == "timed_out" or "iteration budget exhausted" in err_txt.lower():
                     timed_out_runs.append(f"{label} run #{rid} ({prof}): {err_txt or outcome}")
 
-                dur = max(0.0, float(rd.get("ended_at") or now_ts) - float(rd.get("started_at") or now_ts))
                 if rd.get("started_at"):
                     st_epoch = float(rd["started_at"])
                     en_epoch = float(rd.get("ended_at") or now_ts)
                     selected_run_windows.append((st_epoch - 5.0, max(st_epoch, en_epoch) + 5.0))
-                dbp, sid = run_admit.get((t.id, rid), ("", ""))
                 if sid:
                     selected_session_ids.add(sid)
-                tok = sess_tokens.get((dbp, sid), {"model": "", "in": 0, "out": 0, "cache_read": 0})
-                mod_name = str(tok.get("model") or "")
                 mod_l = mod_name.lower()
 
                 is_rev = bool(rev_prof and prof == rev_prof)
@@ -1835,6 +1850,59 @@ def diagnose_board(
                 "gate_v64": gate_counts.get(t.id, 0),
                 "r_v64": r_v64,
             })
+
+            # Collect rich current state + lifecycle history when inspecting <=3 cards or non-done active/blocked cards
+            if (card_selector is not None and len(matched_tasks) <= 3) or t.status in {"blocked", "running", "review", "scheduled"}:
+                key_events: list[dict[str, Any]] = []
+                for ev in evs:
+                    ek = getattr(ev, "kind", "")
+                    if ek not in {"blocked", "unblocked", "scheduled", "model_override_set", "reclaimed", "completed"}:
+                        continue
+                    pl = getattr(ev, "payload", None) or {}
+                    if ek == "model_override_set":
+                        m_val = pl.get("model")
+                        det = f"model_override -> {m_val or 'cleared (default)'}"
+                    elif ek == "scheduled":
+                        det = f"scheduled until {pl.get('scheduled_until') or pl.get('until') or '?'} ({pl.get('reason') or ''})"
+                    elif ek == "unblocked":
+                        det = f"unblocked -> {pl.get('status') or 'ready'} ({pl.get('reason') or 'manual'})"
+                    elif ek == "blocked":
+                        det = f"blocked ({pl.get('kind') or ''}): {pl.get('reason') or ''}"
+                    elif ek == "reclaimed":
+                        det = f"reclaimed: {pl.get('reason') or ''}"
+                    else:
+                        det = f"{ek}: {pl.get('summary') or ''}"
+                    key_events.append({
+                        "ts": _utc_iso(getattr(ev, "created_at", 0) or 0),
+                        "kind": ek,
+                        "detail": _clean_one_line(det, limit=140),
+                    })
+                comments = _hermes.list_comments(conn, t.id)
+                recent_comments = [
+                    {
+                        "id": getattr(c, "id", 0),
+                        "ts": _utc_iso(getattr(c, "created_at", 0) or 0),
+                        "author": str(getattr(c, "author", "") or ""),
+                        "body": _clean_one_line(str(getattr(c, "body", "") or ""), limit=140),
+                    }
+                    for c in comments[-4:]
+                ]
+                sched_until = getattr(t, "scheduled_until", None)
+                card_details.append({
+                    "label": label,
+                    "task_id": t.id,
+                    "title": str(t.title or ""),
+                    "status": str(t.status or ""),
+                    "assignee": getattr(t, "assignee", None),
+                    "model_override": getattr(t, "model_override", None),
+                    "provider_override": getattr(t, "provider_override", None),
+                    "block_kind": getattr(t, "block_kind", None),
+                    "block_reason": getattr(t, "block_reason", None),
+                    "scheduled_until": _utc_iso(sched_until) if isinstance(sched_until, (int, float)) and sched_until > 0 else sched_until,
+                    "runs": run_history[-10:],
+                    "events": key_events[-10:],
+                    "recent_comments": recent_comments,
+                })
 
     checks: list[dict[str, str]] = [
         {
@@ -1922,9 +1990,10 @@ def diagnose_board(
     return {
         "ok": True,
         "profile": cur_prof,
-        "board": board or "default",
+        "board": resolved_board,
         "cards_spec": cards or "all",
         "cards": card_rows,
+        "card_details": card_details,
         "totals": totals,
         "checks": checks,
         "error_audit": error_audit,
@@ -1979,6 +2048,43 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
     lines.append("\n=== Expected Behavior Checks ===")
     for chk in report.get("checks") or []:
         lines.append(f"  [{chk['status']:<4}] {chk['name']:<26} {chk['detail']}")
+
+    details = report.get("card_details") or []
+    if details:
+        lines.append("\n=== Card State & History ===")
+        for d in details:
+            mod_lbl = (
+                f"{d['provider_override']}/{d['model_override']}"
+                if (d.get("provider_override") and d.get("model_override"))
+                else (d.get("model_override") or "default")
+            )
+            extra = []
+            if d.get("block_kind"):
+                extra.append(f"block_kind={d['block_kind']}")
+            if d.get("scheduled_until"):
+                extra.append(f"until={d['scheduled_until']}")
+            extra_s = (" | " + " | ".join(extra)) if extra else ""
+            lines.append(
+                f"  {d['label']} ({d['task_id']}) | status={d['status']} | assignee={d.get('assignee') or 'none'} | model={mod_lbl}{extra_s}"
+            )
+            if d.get("block_reason"):
+                lines.append(f"    Block reason: {_clean_one_line(str(d['block_reason']), limit=180)}")
+            if d.get("runs"):
+                lines.append("    Runs (recent):")
+                for rh in d["runs"]:
+                    m_part = f" [{rh['model']}]" if rh.get("model") else ""
+                    note = rh.get("error") or rh.get("summary") or ("(in progress)" if rh["outcome"] == "active" else "")
+                    lines.append(
+                        f"      #{rh['id']:<3} {rh['profile']:<20} {rh['outcome']:<17} {rh['min']:>5.1f}m{m_part}  {note}"
+                    )
+            if d.get("events"):
+                lines.append("    Key events:")
+                for ev in d["events"]:
+                    lines.append(f"      {ev['ts']} | {ev['detail']}")
+            if d.get("recent_comments"):
+                lines.append("    Recent comments:")
+                for cm in d["recent_comments"]:
+                    lines.append(f"      c#{cm['id']} [{cm['author']}] {cm['body']}")
 
     ea = report.get("error_audit") or {}
     scope_hdr = " (card-scoped)" if ea.get("scoped") else ""

@@ -279,6 +279,15 @@ def schedule_task(conn: Any, task_id: str, *, until: str, reason: str = "") -> b
     return bool(kb.schedule_task(conn, task_id, reason=reason, until=until))
 
 
+def current_board() -> str:
+    if kb is not None and hasattr(kb, "get_current_board"):
+        try:
+            return str(kb.get_current_board() or "default")
+        except Exception:
+            pass
+    return "default"
+
+
 def assign_task(conn: Any, task_id: str, profile: str | None) -> bool:
     if not hasattr(kb, "assign_task"):
         return False
