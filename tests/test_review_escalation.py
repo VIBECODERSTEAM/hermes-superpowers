@@ -1200,10 +1200,16 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     assert activity.parse_card_spec("22") == {22}
     assert activity.parse_card_spec("1-3") == {1, 2, 3}
     assert activity.parse_card_spec("1, 5, 19-21") == {1, 5, 19, 20, 21}
+    assert activity.parse_card_selector("640728") == {"nums": set(), "id_prefixes": {"640728"}, "include_final": False}
+    assert activity.parse_card_selector("e7321a, t_640728de, 22, final") == {
+        "nums": {22},
+        "id_prefixes": {"e7321a", "640728de"},
+        "include_final": True,
+    }
     with pytest.raises(ValueError):
         activity.parse_card_spec("5-2")
     with pytest.raises(ValueError):
-        activity.parse_card_spec("abc")
+        activity.parse_card_spec("xyz!")
 
     # Build isolated profile dirs with state.db and errors.log
     coder_dir = tmp_path / "profiles" / "coder"
@@ -1359,7 +1365,17 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     chk_absent = {ch["name"]: ch for ch in rep_absent["checks"]}
     assert chk_absent["error_log_health"]["status"] == "OK"
 
-    # CLI subcommand wiring
+    # CLI subcommand wiring + unnumbered card lookup by 6-digit UI short ID (e.g. '640728')
+    conn.execute(
+        "INSERT INTO tasks (id, title, body, status, assignee, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("t_640728de", "Manual hotfix card without Task N [review]", "", "done", "coder", 1700000000, 1700000001),
+    )
+    conn.commit()
+    rep_short = activity.diagnose_board(cards="640728", board="default")
+    assert rep_short["ok"] is True
+    assert [c["task_id"] for c in rep_short["cards"]] == ["t_640728de"]
+    assert rep_short["cards"][0]["label"] == "640728"
+
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["diagnose", "1-2"])

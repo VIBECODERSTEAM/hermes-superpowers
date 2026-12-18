@@ -85,7 +85,7 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         "cards",
         nargs="?",
         default=None,
-        help="Card number or range to inspect (e.g. '22', '1-15', '1,5,19-22'; default: all executed cards)",
+        help="Card selector: number/range ('22', '1-15'), short/full task ID ('640728', 't_640728de'), 'final', or comma-separated mix (default: all executed cards)",
     )
     sp_diag.add_argument("--board", default=None, help="Kanban board slug (defaults to active board)")
     sp_diag.add_argument("--error-tail", type=int, default=400, help="Lines per errors.log to inspect (default: 400)")

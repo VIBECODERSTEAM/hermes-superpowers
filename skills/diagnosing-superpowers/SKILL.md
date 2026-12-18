@@ -1,16 +1,16 @@
 ---
 name: diagnosing-superpowers
-description: Use when auditing card execution, comparing base vs reviewer/Mom tokens and timing, checking expected Superpowers behavior, or inspecting errors.log (accepts optional card number or range like 22 or 1-15)
+description: Use when auditing card execution, comparing base vs reviewer/Mom tokens and timing, checking expected Superpowers behavior, or inspecting errors.log (accepts card number/range like 22 or 1-15, short task ID like 640728, or final)
 ---
 
 # Diagnosing Superpowers on Hermes
 
-Run read-only workflow, token, timing, and error-log diagnostics for one card (`22`), a card range (`1-15`), a list (`1,5,19-22`), or all executed cards on the active board.
+Run read-only workflow, token, timing, and error-log diagnostics for one card (`22`), a card range (`1-15`), a short/full task ID (`640728`, `t_640728de` — works even without `[Task N/` in the title), `final` (`[Final Review]`), a comma-separated list (`1,5,640728`), or all executed cards on the active board.
 
 ## Workflow (Read-Only First)
 
 1. **Run the Deterministic Diagnostics Report:**
-   - Extract the optional card selector from the user's request (`22`, `1-15`, `1,5,19-22`, or omit for all executed cards).
+   - Extract the optional card selector from the user's request (`22`, `1-15`, `640728`, `final`, or omit for all executed cards).
    - Execute **one** read-only command via `terminal`:
      ```bash
      hermes superpowers diagnose <cards-if-provided>

@@ -1279,40 +1279,78 @@ def on_post_tool_call(
 
 
 _TASK_NUM_RE = re.compile(r"\[Task\s+(\d+)/", re.I)
+_HEX_PREFIX_RE = re.compile(r"^(?:t_)?([0-9a-f]{4,16})$", re.I)
 _VERIFY_CMD_LINE_RE = re.compile(r"(?im)^\s*verify\s*:\s*(.+?)\s*$")
 _FULL_VERIFY_CALL_RE = re.compile(r"python3?\s+scripts/verify\S*\.py\s+[a-z0-9_-]+", re.I)
 _LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:[.,]\d+)?\s+")
 _LOG_SID_RE = re.compile(r"\[\s*([a-z0-9_-]+-[0-9a-f]{12,})\s*\]", re.I)
 
 
-def parse_card_spec(spec: str | None) -> set[int] | None:
-    """Parse card selector ``1``, ``1-15``, ``1,5,19-22``, or ``all``/empty -> None."""
+def parse_card_selector(spec: str | None) -> dict[str, Any] | None:
+    """Parse card selector supporting task numbers/ranges (``1``, ``1-15``), short/full task IDs
+    (``640728``, ``e7321a``, ``t_640728de``), ``final`` (Final Review), or ``all``/empty -> None."""
     raw = str(spec or "").strip()
     if not raw or raw.lower() in {"all", "*"}:
         return None
-    selected: set[int] = set()
+    nums: set[int] = set()
+    id_prefixes: set[str] = set()
+    include_final = False
     for part in raw.split(","):
         token = part.strip()
         if not token:
             continue
-        if "-" in token:
+        low = token.lower()
+        if low in {"final", "final-review", "final_review"}:
+            include_final = True
+            continue
+        if "-" in token and not low.startswith("t_"):
             a, sep, b = token.partition("-")
             if not (sep and a.strip().isdigit() and b.strip().isdigit()):
-                raise ValueError(f"Invalid card range {token!r}; expected e.g. '1', '1-15', or '1,5,19-22'")
+                raise ValueError(
+                    f"Invalid card range {token!r}; expected e.g. '1', '1-15', '640728', or 't_640728de'"
+                )
             lo, hi = int(a.strip()), int(b.strip())
             if lo < 1 or hi < lo or (hi - lo) > 500:
                 raise ValueError(f"Invalid card range {token!r}")
-            selected.update(range(lo, hi + 1))
-        elif token.isdigit():
-            val = int(token)
-            if val < 1:
-                raise ValueError(f"Card number must be >= 1, got {token!r}")
-            selected.add(val)
-        else:
-            raise ValueError(f"Invalid card spec {token!r}; expected e.g. '1', '1-15', or '1,5,19-22'")
-    if not selected:
+            nums.update(range(lo, hi + 1))
+            continue
+        if low.startswith("t_"):
+            m_hex = _HEX_PREFIX_RE.match(low)
+            if not m_hex:
+                raise ValueError(f"Invalid task ID {token!r}; expected e.g. 't_640728de' or '640728'")
+            id_prefixes.add(m_hex.group(1).lower())
+            continue
+        if token.isdigit():
+            # 6+ digit tokens (e.g. '640728' shown next to status in Hermes UI) are short task IDs;
+            # 1-5 digit tokens are plan card numbers.
+            if len(token) >= 6:
+                id_prefixes.add(low)
+            else:
+                val = int(token)
+                if val < 1:
+                    raise ValueError(f"Card number must be >= 1, got {token!r}")
+                nums.add(val)
+            continue
+        m_hex = _HEX_PREFIX_RE.match(low)
+        if m_hex:
+            id_prefixes.add(m_hex.group(1).lower())
+            continue
+        raise ValueError(
+            f"Invalid card spec {token!r}; expected e.g. '1', '1-15', '640728', 't_640728de', or 'final'"
+        )
+    if not (nums or id_prefixes or include_final):
         raise ValueError(f"Empty card spec {spec!r}")
-    return selected
+    return {"nums": nums, "id_prefixes": id_prefixes, "include_final": include_final}
+
+
+def parse_card_spec(spec: str | None) -> set[int] | None:
+    """Parse numeric card selector ``1``, ``1-15``, ``1,5,19-22``, or ``all``/empty -> None."""
+    sel = parse_card_selector(spec)
+    if sel is None:
+        return None
+    if sel["id_prefixes"] or sel["include_final"]:
+        raise ValueError(f"Expected numeric card spec, got {spec!r}")
+    return set(sel["nums"])
 
 
 def _classify_error_log_line(line: str) -> tuple[str, bool]:
@@ -1568,7 +1606,7 @@ def diagnose_board(
     if not _hermes.has_kanban_db():
         return {"ok": False, "error": f"Hermes Kanban DB unavailable: {_hermes.ERROR}"}
     try:
-        card_filter = parse_card_spec(cards)
+        card_selector = parse_card_selector(cards)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -1618,16 +1656,28 @@ def diagnose_board(
                 if getattr(t, "assignee", None) is not None and t.status not in {"done", "archived"}:
                     protected_issues.append(f"{t.id} ({t.title[:40]}) has assignee={t.assignee!r}")
 
-        matched_tasks: list[tuple[int, Any]] = []
+        matched_tasks: list[tuple[int | None, str, Any]] = []
         for t in all_tasks:
+            tl = (t.title or "").lower()
+            is_protected_meta = any(m in tl for m in ("[brainstorming]", "[planning]", "[execution-log]", "[decision]"))
             m = _TASK_NUM_RE.search(t.title or "")
-            if not m:
-                continue
-            num = int(m.group(1))
-            if card_filter is not None and num not in card_filter:
-                continue
-            matched_tasks.append((num, t))
-        matched_tasks.sort(key=lambda pair: pair[0])
+            num = int(m.group(1)) if m else None
+            tid_core = str(t.id or "").lower().removeprefix("t_")
+            is_final = "[final review]" in tl
+
+            if card_selector is None:
+                if is_protected_meta:
+                    continue
+            else:
+                hit_num = num is not None and num in card_selector["nums"]
+                hit_id = any(tid_core.startswith(pref) for pref in card_selector["id_prefixes"])
+                hit_final = card_selector["include_final"] and is_final
+                if not (hit_num or hit_id or hit_final):
+                    continue
+
+            label = f"Card {num}" if num is not None else ("Final" if is_final else tid_core[:6])
+            matched_tasks.append((num, label, t))
+        matched_tasks.sort(key=lambda item: (0 if item[0] is not None else 1, item[0] or 0, str(item[2].id)))
 
         # Pre-collect all (db, sid) pairs so session token reads are batched per DB
         task_runs_map: dict[str, list[dict[str, Any]]] = {}
@@ -1635,7 +1685,7 @@ def diagnose_board(
         db_to_sids: dict[str, set[str]] = {}
         run_admit: dict[tuple[str, int], tuple[str, str]] = {}
 
-        for num, t in matched_tasks:
+        for _num, _label, t in matched_tasks:
             evs = _hermes.list_events(conn, t.id)
             task_events_map[t.id] = evs
             for ev in evs:
@@ -1659,9 +1709,9 @@ def diagnose_board(
         now_ts = time.time()
         rev_short = rev_default_model.split("/")[-1].lower() if rev_default_model else ""
 
-        for num, t in matched_tasks:
+        for num, label, t in matched_tasks:
             runs = task_runs_map.get(t.id, [])
-            if card_filter is None and not runs and t.status in {"todo", "ready"}:
+            if card_selector is None and not runs and t.status in {"todo", "ready"}:
                 continue
             evs = task_events_map.get(t.id, [])
             claim_source_by_run: dict[int, str] = {}
@@ -1673,7 +1723,7 @@ def diagnose_board(
             card_verify_cmd = m_ver.group(1).strip() if m_ver else ""
 
             if t.status in {"review", "done"} and getattr(t, "model_override", None):
-                stray_overrides.append(f"Card {num} ({t.id}) status={t.status} still has model_override={t.model_override}")
+                stray_overrides.append(f"{label} ({t.id}) status={t.status} still has model_override={t.model_override}")
 
             w_runs = r_runs = mom_runs = 0
             w_sec = r_sec = 0.0
@@ -1690,7 +1740,7 @@ def diagnose_board(
                 if outcome == "reclaimed":
                     continue
                 if outcome == "timed_out" or "iteration budget exhausted" in err_txt.lower():
-                    timed_out_runs.append(f"Card {num} run #{rid} ({prof}): {err_txt or outcome}")
+                    timed_out_runs.append(f"{label} run #{rid} ({prof}): {err_txt or outcome}")
 
                 dur = max(0.0, float(rd.get("ended_at") or now_ts) - float(rd.get("started_at") or now_ts))
                 if rd.get("started_at"):
@@ -1709,7 +1759,7 @@ def diagnose_board(
                 if rev_exists and not is_rev and (
                     outcome == "changes_requested" or claim_source_by_run.get(rid) == "review"
                 ):
-                    self_reviews.append(f"Card {num} run #{rid} (profile={prof}, outcome={outcome or 'active'})")
+                    self_reviews.append(f"{label} run #{rid} (profile={prof}, outcome={outcome or 'active'})")
 
                 v_cnt, pre_handoff = _inspect_session_verify_calls(dbp, sid, card_verify_cmd)
 
@@ -1725,12 +1775,12 @@ def diagnose_board(
                     totals["reviewer"]["out"] += tok["out"]
                     totals["reviewer"]["cache_read"] += tok["cache_read"]
                     if rev_short and mod_l and rev_short not in mod_l:
-                        wrong_rev_models.append(f"Card {num} run #{rid} ran on {mod_name} (expected {rev_default_model})")
+                        wrong_rev_models.append(f"{label} run #{rid} ran on {mod_name} (expected {rev_default_model})")
                 else:
                     w_sec += dur
                     w_v64 += v_cnt
                     if cm_gate_on and card_verify_cmd and pre_handoff and outcome == "review_requested":
-                        dup_pre_handoff_verify.append(f"Card {num} run #{rid}")
+                        dup_pre_handoff_verify.append(f"{label} run #{rid}")
                     # Distinguish base model vs Mom takeover
                     is_mom_run = bool(
                         mod_l
@@ -1761,10 +1811,11 @@ def diagnose_board(
                         if sp_cfg.get("deepseek_offpeak_only") and "deepseek" in mod_l and rd.get("started_at"):
                             st_dt = datetime.fromtimestamp(float(rd["started_at"]), tz=timezone.utc)
                             if _esc.deepseek_next_offpeak_utc(st_dt) is not None:
-                                peak_starts.append(f"Card {num} run #{rid} started {st_dt.strftime('%Y-%m-%d %H:%M UTC')}")
+                                peak_starts.append(f"{label} run #{rid} started {st_dt.strftime('%Y-%m-%d %H:%M UTC')}")
 
             card_rows.append({
                 "card": num,
+                "label": label,
                 "task_id": t.id,
                 "status": t.status,
                 "w_runs": w_runs,
@@ -1850,7 +1901,7 @@ def diagnose_board(
     error_audit = _audit_error_logs(
         [cur_prof, rev_prof, "default"],
         tail_lines=error_tail,
-        scoped=(card_filter is not None),
+        scoped=(card_selector is not None),
         run_windows=selected_run_windows,
         session_ids=selected_session_ids,
     )
@@ -1860,7 +1911,7 @@ def diagnose_board(
     elif act_total > 0:
         err_detail = f"{act_total} actionable warning/error line(s) across {len(error_audit['files'])} error log(s)"
     else:
-        scope_lbl = "matching selected card(s)" if card_filter is not None else f"across {len(error_audit['files'])} error log(s)"
+        scope_lbl = "matching selected card(s)" if card_selector is not None else f"across {len(error_audit['files'])} error log(s)"
         err_detail = f"0 actionable errors ({scope_lbl})"
     checks.append({
         "name": "error_log_health",
@@ -1904,8 +1955,9 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
         )
         lines.extend(["", hdr, "-" * len(hdr)])
         for c in rows:
+            lbl = str(c.get("label") or (f"Card {c['card']}" if c.get("card") is not None else c["task_id"]))
             lines.append(
-                f"{'Card ' + str(c['card']):<7} {c['task_id']:<10} {str(c['status'])[:7]:<7} "
+                f"{lbl:<7} {c['task_id']:<10} {str(c['status'])[:7]:<7} "
                 f"{c['w_runs']:>2} {c['r_runs']:>2} {c['mom_runs']:>2} "
                 f"{c['w_min']:>5.1f}m {c['r_min']:>5.1f}m {c['base_in']:>9,} {c['base_out']:>8,} "
                 f"{c['rev_in']:>8,} {c['rev_out']:>7,} | {c['w_v64']:>3} {c['gate_v64']:>3} {c['r_v64']:>3}"
