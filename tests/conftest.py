@@ -64,6 +64,7 @@ class FakeEvent:
     kind: str
     payload: dict
     created_at: int
+    run_id: Optional[int] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "FakeEvent":
@@ -75,6 +76,7 @@ class FakeEvent:
             kind=row["kind"],
             payload=payload,
             created_at=row["created_at"],
+            run_id=row["run_id"] if "run_id" in row.keys() else None,
         )
 
 
@@ -131,7 +133,8 @@ class FakeKanbanModule:
                 task_id TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 payload TEXT,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                run_id INTEGER
             );
             CREATE TABLE task_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,11 +167,17 @@ class FakeKanbanModule:
         yield self.connection(board)
 
     def _record_event(
-        self, conn: sqlite3.Connection, task_id: str, kind: str, payload: Optional[dict] = None
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        kind: str,
+        payload: Optional[dict] = None,
+        *,
+        run_id: Optional[int] = None,
     ) -> int:
         cur = conn.execute(
-            "INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
-            (task_id, kind, json.dumps(payload or {}), self._now()),
+            "INSERT INTO task_events (task_id, kind, payload, created_at, run_id) VALUES (?, ?, ?, ?, ?)",
+            (task_id, kind, json.dumps(payload or {}), self._now(), run_id),
         )
         conn.commit()
         return int(cur.lastrowid)

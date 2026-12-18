@@ -1276,3 +1276,560 @@ def on_post_tool_call(
                 logger.warning("superpowers: reviewer model_override handoff failed for %s: %s", task_id, exc)
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: activity.on_post_tool_call failed for %s: %s", task_id, exc)
+
+
+_TASK_NUM_RE = re.compile(r"\[Task\s+(\d+)/", re.I)
+_VERIFY_CMD_LINE_RE = re.compile(r"(?im)^\s*verify\s*:\s*(.+?)\s*$")
+_FULL_VERIFY_CALL_RE = re.compile(r"python3?\s+scripts/verify\S*\.py\s+[a-z0-9_-]+", re.I)
+
+
+def parse_card_spec(spec: str | None) -> set[int] | None:
+    """Parse card selector ``1``, ``1-15``, ``1,5,19-22``, or ``all``/empty -> None."""
+    raw = str(spec or "").strip()
+    if not raw or raw.lower() in {"all", "*"}:
+        return None
+    selected: set[int] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            a, sep, b = token.partition("-")
+            if not (sep and a.strip().isdigit() and b.strip().isdigit()):
+                raise ValueError(f"Invalid card range {token!r}; expected e.g. '1', '1-15', or '1,5,19-22'")
+            lo, hi = int(a.strip()), int(b.strip())
+            if lo < 1 or hi < lo or (hi - lo) > 500:
+                raise ValueError(f"Invalid card range {token!r}")
+            selected.update(range(lo, hi + 1))
+        elif token.isdigit():
+            val = int(token)
+            if val < 1:
+                raise ValueError(f"Card number must be >= 1, got {token!r}")
+            selected.add(val)
+        else:
+            raise ValueError(f"Invalid card spec {token!r}; expected e.g. '1', '1-15', or '1,5,19-22'")
+    if not selected:
+        raise ValueError(f"Empty card spec {spec!r}")
+    return selected
+
+
+def _classify_error_log_line(line: str) -> tuple[str, bool]:
+    """Return ``(category, is_actionable)`` for one line from Hermes ``errors.log``."""
+    low = line.lower()
+    if "plugin 'basic' tried to register dashboard-auth" in low:
+        return "basic_plugin_scope", False
+    if "this card is marked for review" in low and "kanban_request_review" in low:
+        return "review_redirect", False
+    if "verify running:" in low:
+        return "verify_poll", False
+    if "tool write_file returned error" in low and "refusing to overwrite" in low:
+        return "write_guard", False
+    if "tool patch returned error" in low:
+        return "patch_retry", False
+    if "tool terminal returned error" in low:
+        return "tdd_terminal_exit", False
+    if "fresh diagnostics timed out" in low or "hermes.lint.lsp:" in low:
+        return "lsp_timeout", True
+    if "stream drop" in low or "streaming failed" in low or "agent.stream_diag" in low:
+        return "stream_drop", True
+    if "superpowers:" in low or "calling-mom" in low or "calling_mom" in low:
+        return "plugin_error", True
+    if " error " in low or "traceback (most recent call last)" in low or "critical " in low:
+        return "error_or_traceback", True
+    return "other_warning", True
+
+
+def _audit_error_logs(profiles: list[str], *, tail_lines: int = 400) -> dict[str, Any]:
+    """Scan ``errors.log`` across given profiles and separate actionable findings from benign noise."""
+    seen_paths: set[Path] = set()
+    scanned: list[dict[str, Any]] = []
+    actionable_counts: dict[str, int] = {}
+    benign_counts: dict[str, int] = {}
+    samples: list[dict[str, str]] = []
+
+    for prof in profiles:
+        p_name = str(prof or "").strip()
+        if not p_name:
+            continue
+        try:
+            log_path = (_hermes.profile_dir(p_name) / "logs" / "errors.log").resolve()
+        except Exception:
+            continue
+        if log_path in seen_paths or not log_path.is_file():
+            continue
+        seen_paths.add(log_path)
+        try:
+            all_lines = [ln for ln in log_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        except OSError:
+            continue
+        window = all_lines[-max(1, int(tail_lines)) :]
+        scanned.append({"profile": p_name, "path": str(log_path), "lines_scanned": len(window), "total_lines": len(all_lines)})
+        for ln in window:
+            cat, is_act = _classify_error_log_line(ln)
+            if is_act:
+                actionable_counts[cat] = actionable_counts.get(cat, 0) + 1
+                if len(samples) < 12:
+                    samples.append({"profile": p_name, "category": cat, "line": ln[:240]})
+            else:
+                benign_counts[cat] = benign_counts.get(cat, 0) + 1
+
+    return {
+        "files": scanned,
+        "actionable_counts": actionable_counts,
+        "benign_counts": benign_counts,
+        "actionable_samples": samples,
+    }
+
+
+def _inspect_session_verify_calls(db_path: str, sid: str, card_verify_cmd: str) -> tuple[int, bool]:
+    """Return ``(full_verify_count, ran_verify_right_before_handoff)`` from a worker/reviewer session."""
+    if not db_path or not sid:
+        return 0, False
+    p = Path(db_path)
+    if not p.is_file():
+        return 0, False
+    full_count = 0
+    last_terminal_was_full = False
+    before_handoff = False
+    norm_verify = card_verify_cmd.strip()
+    try:
+        conn = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT tool_calls FROM messages WHERE session_id=? AND role='assistant' AND tool_calls IS NOT NULL ORDER BY id",
+                (sid,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return 0, False
+
+    for (tc_raw,) in rows:
+        try:
+            tcs = json.loads(tc_raw)
+        except Exception:
+            continue
+        for tc in (tcs if isinstance(tcs, list) else []):
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            name = (fn.get("name") if isinstance(fn, dict) else (tc.get("name") if isinstance(tc, dict) else "")) or ""
+            args = str((fn.get("arguments") if isinstance(fn, dict) else (tc.get("arguments") if isinstance(tc, dict) else "")) or "")
+            if name == "terminal":
+                is_full = bool(
+                    (norm_verify and norm_verify in args)
+                    or _FULL_VERIFY_CALL_RE.search(args)
+                )
+                if is_full:
+                    full_count += 1
+                    last_terminal_was_full = True
+                else:
+                    # git add/commit/status/diff between verify and handoff does not erase a pre-handoff full verify
+                    if not any(g in args for g in ("git add", "git commit", "git status", "git diff", "git log")):
+                        last_terminal_was_full = False
+            elif name in {"kanban_complete", "kanban_request_review"}:
+                if last_terminal_was_full:
+                    before_handoff = True
+    return full_count, before_handoff
+
+
+def _read_calling_mom_gate_counts() -> dict[str, int]:
+    """Count completed ``calling-mom`` verify gate verdicts per task_id from ``calling-mom.jsonl``."""
+    counts: dict[str, int] = {}
+    candidates = [
+        _hermes.profile_dir("default") / "logs" / "calling-mom.jsonl",
+        _hermes.profile_dir() / "logs" / "calling-mom.jsonl",
+    ]
+    seen: set[Path] = set()
+    for p in candidates:
+        try:
+            rp = p.resolve()
+        except Exception:
+            continue
+        if rp in seen or not rp.is_file():
+            continue
+        seen.add(rp)
+        try:
+            for line in rp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not line.strip() or "verify" not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if (rec.get("event") or rec.get("kind")) == "verify" and (
+                    rec.get("phase") in {"done", "verdict", "pass", "fail"} or rec.get("ok") is not None
+                ):
+                    tid = str(rec.get("task") or rec.get("task_id") or "").strip()
+                    if tid:
+                        counts[tid] = counts.get(tid, 0) + 1
+        except OSError:
+            continue
+    return counts
+
+
+def diagnose_board(
+    cards: str | None = None,
+    *,
+    board: str | None = None,
+    error_tail: int = 400,
+) -> dict[str, Any]:
+    """Run zero-LLM read-only Superpowers diagnostics across selected cards and error logs."""
+    if not _hermes.has_kanban_db():
+        return {"ok": False, "error": f"Hermes Kanban DB unavailable: {_hermes.ERROR}"}
+    try:
+        card_filter = parse_card_spec(cards)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    try:
+        from . import escalation as _esc
+    except ImportError:
+        import escalation as _esc
+
+    raw_cfg = _hermes.load_config()
+    sp_cfg = config.load_superpowers_config(raw_cfg)
+    routes = config.resolve_effective_mom_routes(raw_cfg)
+    cur_prof = _hermes.current_profile()
+    rev_prof = str(routes.get("reviewer_profile") or "reviewer").strip()
+    rev_exists = bool(rev_prof and _hermes.profile_exists(rev_prof))
+    rev_default_model = ""
+    if rev_exists:
+        try:
+            rev_default_model = default_profile_model(_hermes.load_profile_config(rev_prof))
+        except Exception:
+            rev_default_model = ""
+    cm_gate_on, cm_gate_src = config.resolve_calling_mom_verify_gate(raw_cfg)
+    gate_counts = _read_calling_mom_gate_counts()
+
+    card_rows: list[dict[str, Any]] = []
+    totals = {
+        "base": {"runs": 0, "in": 0, "out": 0, "cache_read": 0},
+        "reviewer": {"runs": 0, "in": 0, "out": 0, "cache_read": 0},
+        "mom": {"runs": 0, "in": 0, "out": 0, "cache_read": 0},
+    }
+
+    self_reviews: list[str] = []
+    wrong_rev_models: list[str] = []
+    peak_starts: list[str] = []
+    timed_out_runs: list[str] = []
+    dup_pre_handoff_verify: list[str] = []
+    stray_overrides: list[str] = []
+    protected_issues: list[str] = []
+
+    with _hermes.connect_board(board) as conn:
+        all_tasks = _hermes.list_tasks(conn)
+        # Check protected cards across whole board
+        for t in all_tasks:
+            tl = (t.title or "").lower()
+            if any(m in tl for m in ("[brainstorming]", "[planning]", "[execution-log]", "[decision]")):
+                if getattr(t, "assignee", None) is not None and t.status not in {"done", "archived"}:
+                    protected_issues.append(f"{t.id} ({t.title[:40]}) has assignee={t.assignee!r}")
+
+        matched_tasks: list[tuple[int, Any]] = []
+        for t in all_tasks:
+            m = _TASK_NUM_RE.search(t.title or "")
+            if not m:
+                continue
+            num = int(m.group(1))
+            if card_filter is not None and num not in card_filter:
+                continue
+            matched_tasks.append((num, t))
+        matched_tasks.sort(key=lambda pair: pair[0])
+
+        # Pre-collect all (db, sid) pairs so session token reads are batched per DB
+        task_runs_map: dict[str, list[dict[str, Any]]] = {}
+        task_events_map: dict[str, list[Any]] = {}
+        db_to_sids: dict[str, set[str]] = {}
+        run_admit: dict[tuple[str, int], tuple[str, str]] = {}
+
+        for num, t in matched_tasks:
+            evs = _hermes.list_events(conn, t.id)
+            task_events_map[t.id] = evs
+            for ev in evs:
+                if getattr(ev, "kind", "") == "owner_admitted" and getattr(ev, "run_id", None) is not None:
+                    pl = getattr(ev, "payload", None) or {}
+                    dbp = str(pl.get("db") or "").strip()
+                    sid = str(pl.get("session_id") or "").strip()
+                    if dbp and sid:
+                        run_admit[(t.id, int(ev.run_id))] = (dbp, sid)
+                        db_to_sids.setdefault(dbp, set()).add(sid)
+            try:
+                r_rows = [
+                    dict(r)
+                    for r in conn.execute("SELECT * FROM task_runs WHERE task_id=? ORDER BY id", (t.id,)).fetchall()
+                ]
+            except Exception:
+                r_rows = []
+            task_runs_map[t.id] = r_rows
+
+        sess_tokens = _read_session_tokens_map(db_to_sids)
+        now_ts = time.time()
+        rev_short = rev_default_model.split("/")[-1].lower() if rev_default_model else ""
+
+        for num, t in matched_tasks:
+            runs = task_runs_map.get(t.id, [])
+            if card_filter is None and not runs and t.status in {"todo", "ready"}:
+                continue
+            evs = task_events_map.get(t.id, [])
+            claim_source_by_run: dict[int, str] = {}
+            for ev in evs:
+                if getattr(ev, "kind", "") == "claimed" and getattr(ev, "run_id", None) is not None:
+                    claim_source_by_run[int(ev.run_id)] = str((getattr(ev, "payload", None) or {}).get("source_status") or "")
+
+            m_ver = _VERIFY_CMD_LINE_RE.search(t.body or "")
+            card_verify_cmd = m_ver.group(1).strip() if m_ver else ""
+
+            if t.status in {"review", "done"} and getattr(t, "model_override", None):
+                stray_overrides.append(f"Card {num} ({t.id}) status={t.status} still has model_override={t.model_override}")
+
+            w_runs = r_runs = mom_runs = 0
+            w_sec = r_sec = 0.0
+            b_in = b_out = b_cr = 0
+            r_in = r_out = r_cr = 0
+            m_in = m_out = m_cr = 0
+            w_v64 = r_v64 = 0
+
+            for rd in runs:
+                rid = int(rd["id"])
+                prof = str(rd.get("profile") or "")
+                outcome = str(rd.get("outcome") or "")
+                err_txt = str(rd.get("error") or "")
+                if outcome == "reclaimed":
+                    continue
+                if outcome == "timed_out" or "iteration budget exhausted" in err_txt.lower():
+                    timed_out_runs.append(f"Card {num} run #{rid} ({prof}): {err_txt or outcome}")
+
+                dur = max(0.0, float(rd.get("ended_at") or now_ts) - float(rd.get("started_at") or now_ts))
+                dbp, sid = run_admit.get((t.id, rid), ("", ""))
+                tok = sess_tokens.get((dbp, sid), {"model": "", "in": 0, "out": 0, "cache_read": 0})
+                mod_name = str(tok.get("model") or "")
+                mod_l = mod_name.lower()
+
+                is_rev = bool(rev_prof and prof == rev_prof)
+                # Detect worker self-review (non-reviewer profile claimed from review or returned changes_requested)
+                if rev_exists and not is_rev and (
+                    outcome == "changes_requested" or claim_source_by_run.get(rid) == "review"
+                ):
+                    self_reviews.append(f"Card {num} run #{rid} (profile={prof}, outcome={outcome or 'active'})")
+
+                v_cnt, pre_handoff = _inspect_session_verify_calls(dbp, sid, card_verify_cmd)
+
+                if is_rev:
+                    r_runs += 1
+                    r_sec += dur
+                    r_in += tok["in"]
+                    r_out += tok["out"]
+                    r_cr += tok["cache_read"]
+                    r_v64 += v_cnt
+                    totals["reviewer"]["runs"] += 1
+                    totals["reviewer"]["in"] += tok["in"]
+                    totals["reviewer"]["out"] += tok["out"]
+                    totals["reviewer"]["cache_read"] += tok["cache_read"]
+                    if rev_short and mod_l and rev_short not in mod_l:
+                        wrong_rev_models.append(f"Card {num} run #{rid} ran on {mod_name} (expected {rev_default_model})")
+                else:
+                    w_sec += dur
+                    w_v64 += v_cnt
+                    if cm_gate_on and card_verify_cmd and pre_handoff and outcome == "review_requested":
+                        dup_pre_handoff_verify.append(f"Card {num} run #{rid}")
+                    # Distinguish base model vs Mom takeover
+                    is_mom_run = bool(
+                        mod_l
+                        and "deepseek" not in mod_l
+                        and (
+                            (routes["mom_model"] and routes["mom_model"].lower() in mod_l)
+                            or (default_profile_model(raw_cfg) and default_profile_model(raw_cfg).split("/")[-1].lower() not in mod_l)
+                        )
+                    )
+                    if is_mom_run:
+                        mom_runs += 1
+                        m_in += tok["in"]
+                        m_out += tok["out"]
+                        m_cr += tok["cache_read"]
+                        totals["mom"]["runs"] += 1
+                        totals["mom"]["in"] += tok["in"]
+                        totals["mom"]["out"] += tok["out"]
+                        totals["mom"]["cache_read"] += tok["cache_read"]
+                    else:
+                        w_runs += 1
+                        b_in += tok["in"]
+                        b_out += tok["out"]
+                        b_cr += tok["cache_read"]
+                        totals["base"]["runs"] += 1
+                        totals["base"]["in"] += tok["in"]
+                        totals["base"]["out"] += tok["out"]
+                        totals["base"]["cache_read"] += tok["cache_read"]
+                        if sp_cfg.get("deepseek_offpeak_only") and "deepseek" in mod_l and rd.get("started_at"):
+                            st_dt = datetime.fromtimestamp(float(rd["started_at"]), tz=timezone.utc)
+                            if _esc.deepseek_next_offpeak_utc(st_dt) is not None:
+                                peak_starts.append(f"Card {num} run #{rid} started {st_dt.strftime('%Y-%m-%d %H:%M UTC')}")
+
+            card_rows.append({
+                "card": num,
+                "task_id": t.id,
+                "status": t.status,
+                "w_runs": w_runs,
+                "r_runs": r_runs,
+                "mom_runs": mom_runs,
+                "w_min": round(w_sec / 60.0, 1),
+                "r_min": round(r_sec / 60.0, 1),
+                "base_in": b_in,
+                "base_out": b_out,
+                "base_cache_read": b_cr,
+                "rev_in": r_in,
+                "rev_out": r_out,
+                "rev_cache_read": r_cr,
+                "mom_in": m_in,
+                "mom_out": m_out,
+                "w_v64": w_v64,
+                "gate_v64": gate_counts.get(t.id, 0),
+                "r_v64": r_v64,
+            })
+
+    checks: list[dict[str, str]] = [
+        {
+            "name": "self_review_isolation",
+            "status": "FAIL" if self_reviews else "OK",
+            "detail": (
+                f"{len(self_reviews)} worker self-review run(s): {', '.join(self_reviews[:5])}"
+                if self_reviews
+                else "0 worker self-review runs detected"
+            ),
+        },
+        {
+            "name": "reviewer_model_isolation",
+            "status": "WARN" if wrong_rev_models else "OK",
+            "detail": (
+                f"{len(wrong_rev_models)} reviewer run(s) off default model: {', '.join(wrong_rev_models[:4])}"
+                if wrong_rev_models
+                else f"All reviewer runs matched {rev_default_model or rev_prof}"
+            ),
+        },
+        {
+            "name": "stray_model_override",
+            "status": "WARN" if stray_overrides else "OK",
+            "detail": (
+                "; ".join(stray_overrides[:4])
+                if stray_overrides
+                else "No stray model_override on review/done cards"
+            ),
+        },
+        {
+            "name": "iteration_timeouts",
+            "status": "WARN" if timed_out_runs else "OK",
+            "detail": (
+                f"{len(timed_out_runs)} timed-out run(s): {', '.join(timed_out_runs[:4])}"
+                if timed_out_runs
+                else "0 iteration-budget or run timeouts"
+            ),
+        },
+        {
+            "name": "calling_mom_verify_gate",
+            "status": "WARN" if (cm_gate_on and dup_pre_handoff_verify) else "OK",
+            "detail": (
+                f"Active ({cm_gate_src}); {len(dup_pre_handoff_verify)} run(s) still ran full verify right before handoff: {', '.join(dup_pre_handoff_verify[:5])}"
+                if (cm_gate_on and dup_pre_handoff_verify)
+                else f"{'Active' if cm_gate_on else 'Off'} ({cm_gate_src}); 0 pre-handoff duplicate full verifies"
+            ),
+        },
+        {
+            "name": "deepseek_offpeak",
+            "status": "WARN" if (sp_cfg.get("deepseek_offpeak_only") and peak_starts) else "OK",
+            "detail": (
+                f"Enabled; {len(peak_starts)} DeepSeek run(s) started during peak UTC: {', '.join(peak_starts[-4:])}"
+                if (sp_cfg.get("deepseek_offpeak_only") and peak_starts)
+                else ("Enabled; 0 DeepSeek runs started in peak UTC" if sp_cfg.get("deepseek_offpeak_only") else "Disabled")
+            ),
+        },
+        {
+            "name": "protected_cards",
+            "status": "FAIL" if protected_issues else "OK",
+            "detail": "; ".join(protected_issues[:4]) if protected_issues else "All milestone/log/decision cards properly unassigned",
+        },
+    ]
+
+    error_audit = _audit_error_logs([cur_prof, rev_prof, "default"], tail_lines=error_tail)
+    act_total = sum(error_audit["actionable_counts"].values())
+    checks.append({
+        "name": "error_log_health",
+        "status": "WARN" if act_total > 0 else "OK",
+        "detail": (
+            f"{act_total} actionable warning/error line(s) across {len(error_audit['files'])} error log(s)"
+            if act_total > 0
+            else f"0 actionable errors across {len(error_audit['files'])} error log(s)"
+        ),
+    })
+
+    return {
+        "ok": True,
+        "profile": cur_prof,
+        "board": board or "default",
+        "cards_spec": cards or "all",
+        "cards": card_rows,
+        "totals": totals,
+        "checks": checks,
+        "error_audit": error_audit,
+        "config": {
+            "reviewer_profile": rev_prof,
+            "reviewer_model": rev_default_model,
+            "worker_fails_before_mom": sp_cfg["worker_review_failures_before_mom"],
+            "mom_fails_before_human": sp_cfg["mom_failures_after_advice_before_human"],
+            "deepseek_offpeak_only": sp_cfg["deepseek_offpeak_only"],
+            "calling_mom_verify_gate": f"{'on' if cm_gate_on else 'off'} ({cm_gate_src})",
+        },
+    }
+
+
+def format_diagnose_report(report: dict[str, Any]) -> str:
+    """Format a ``diagnose_board()`` result for CLI or chat slash-command output."""
+    if not report.get("ok"):
+        return f"Superpowers diagnose error: {report.get('error', 'unknown error')}"
+
+    lines: list[str] = [
+        f"Superpowers Diagnostics (profile: {report['profile']}, board: {report['board']}, cards: {report['cards_spec']})",
+    ]
+    rows = report.get("cards") or []
+    if rows:
+        hdr = (
+            f"{'CARD':<7} {'TASK_ID':<10} {'STATE':<7} {'W':>2} {'R':>2} {'M':>2} "
+            f"{'W_MIN':>6} {'R_MIN':>6} {'BASE_IN':>9} {'BASE_OUT':>8} {'REV_IN':>8} {'REV_OUT':>7} | {'W_V':>3} {'G_V':>3} {'R_V':>3}"
+        )
+        lines.extend(["", hdr, "-" * len(hdr)])
+        for c in rows:
+            lines.append(
+                f"{'Card ' + str(c['card']):<7} {c['task_id']:<10} {str(c['status'])[:7]:<7} "
+                f"{c['w_runs']:>2} {c['r_runs']:>2} {c['mom_runs']:>2} "
+                f"{c['w_min']:>5.1f}m {c['r_min']:>5.1f}m {c['base_in']:>9,} {c['base_out']:>8,} "
+                f"{c['rev_in']:>8,} {c['rev_out']:>7,} | {c['w_v64']:>3} {c['gate_v64']:>3} {c['r_v64']:>3}"
+            )
+    else:
+        lines.append("\nNo matching executed cards found.")
+
+    totals = report.get("totals") or {}
+    lines.append("\n=== Model Totals ===")
+    for label, key in (("Base Worker", "base"), ("Reviewer", "reviewer"), ("Mom Takeover", "mom")):
+        t = totals.get(key) or {"runs": 0, "in": 0, "out": 0, "cache_read": 0}
+        denom = t["in"] + t["cache_read"]
+        hit_pct = (100.0 * t["cache_read"] / denom) if denom > 0 else 0.0
+        lines.append(
+            f"  {label:<14} runs={t['runs']:<3} | IN={t['in']:>10,} | OUT={t['out']:>9,} | "
+            f"CACHE={t['cache_read'] / 1e6:>6.1f}M ({hit_pct:>4.1f}% hit)"
+        )
+
+    lines.append("\n=== Expected Behavior Checks ===")
+    for chk in report.get("checks") or []:
+        lines.append(f"  [{chk['status']:<4}] {chk['name']:<26} {chk['detail']}")
+
+    ea = report.get("error_audit") or {}
+    lines.append("\n=== Error Log Audit ===")
+    if not ea.get("files"):
+        lines.append("  No errors.log files found.")
+    else:
+        act = ea.get("actionable_counts") or {}
+        ben = ea.get("benign_counts") or {}
+        act_str = ", ".join(f"{k}={v}" for k, v in sorted(act.items())) or "none"
+        ben_str = ", ".join(f"{k}={v}" for k, v in sorted(ben.items())) or "none"
+        lines.append(f"  Actionable : {act_str}")
+        lines.append(f"  Benign/TDD : {ben_str}")
+        for smp in (ea.get("actionable_samples") or [])[:8]:
+            lines.append(f"    - [{smp['profile']}/{smp['category']}] {smp['line']}")
+    return "\n".join(lines)

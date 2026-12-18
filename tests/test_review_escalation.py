@@ -1184,3 +1184,145 @@ def test_independent_reviewer_routing_prevents_worker_self_review_and_handles_mi
     assert escalation.check_worker_pre_llm(mock_ctx, task_id=tid4, board="default") is None
     assert fake_hermes_env.db.get_task(conn, tid4).status == "running"
     assert fake_hermes_env.db.get_task(conn, tid4).assignee == "coder"
+
+
+def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, monkeypatch, tmp_path):
+    import argparse
+    import json
+    import sqlite3
+    import pytest
+    import _hermes
+    import activity
+    import cli
+
+    assert activity.parse_card_spec(None) is None
+    assert activity.parse_card_spec("all") is None
+    assert activity.parse_card_spec("22") == {22}
+    assert activity.parse_card_spec("1-3") == {1, 2, 3}
+    assert activity.parse_card_spec("1, 5, 19-21") == {1, 5, 19, 20, 21}
+    with pytest.raises(ValueError):
+        activity.parse_card_spec("5-2")
+    with pytest.raises(ValueError):
+        activity.parse_card_spec("abc")
+
+    # Build isolated profile dirs with state.db and errors.log
+    coder_dir = tmp_path / "profiles" / "coder"
+    rev_dir = tmp_path / "profiles" / "reviewer"
+    def_dir = tmp_path / "default"
+    for d in (coder_dir, rev_dir, def_dir):
+        (d / "logs").mkdir(parents=True)
+
+    def _make_state_db(path, sess_rows, msg_rows):
+        sc = sqlite3.connect(path)
+        sc.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, reasoning_tokens INTEGER)"
+        )
+        sc.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, tool_calls TEXT)")
+        sc.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)", sess_rows)
+        sc.executemany("INSERT INTO messages (session_id, role, tool_calls) VALUES (?, ?, ?)", msg_rows)
+        sc.commit()
+        sc.close()
+
+    coder_db = coder_dir / "state.db"
+    rev_db = rev_dir / "state.db"
+    _make_state_db(
+        coder_db,
+        [("s_w1", "deepseek-flash", 100000, 40000, 5000000, 1000), ("s_self", "deepseek-flash", 20000, 1000, 100000, 0)],
+        [
+            ("s_w1", "assistant", json.dumps([{"function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py alpha"}'}}])),
+            ("s_w1", "assistant", json.dumps([{"function": {"name": "kanban_complete", "arguments": '{"summary": "done"}'}}])),
+        ],
+    )
+    _make_state_db(
+        rev_db,
+        [("s_r1", "gpt-6.3-astra", 55000, 1800, 350000, 20)],
+        [],
+    )
+
+    (coder_dir / "logs" / "errors.log").write_text(
+        "\n".join([
+            "2026-12-18 12:00:00 WARNING agent.tool_executor: Tool terminal returned error (5.0s): FAILED test_x",
+            "2026-12-18 12:01:00 WARNING agent.tool_executor: Tool kanban_complete returned error (180.0s): verify running: `python3 scripts/verify64.py alpha`",
+            "2026-12-18 12:02:00 WARNING hermes.lint.lsp: lsp[ty] fresh diagnostics timed out for backend/app/a.py",
+            "2026-12-18 12:03:00 WARNING agent.stream_diag: Stream drop on attempt 1/3",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        _hermes,
+        "profile_dir",
+        lambda p=None: {"coder": coder_dir, "reviewer": rev_dir, "default": def_dir}.get(p or "coder", def_dir),
+    )
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(
+        _hermes,
+        "load_profile_config",
+        lambda p=None: {"model": {"provider": "openai-codex", "default": "gpt-6.3-astra"}} if p == "reviewer" else fake_hermes_env.config,
+    )
+    fake_hermes_env.config["model"] = {"provider": "deepseek", "default": "deepseek-flash"}
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on", "deepseek_offpeak_only": False}
+
+    conn = fake_hermes_env.db.connection()
+    conn.execute("DROP TABLE IF EXISTS task_runs")
+    conn.execute(
+        "CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT, outcome TEXT, error TEXT, summary TEXT, started_at REAL, ended_at REAL)"
+    )
+    c1 = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 1/3] 01 Alpha [review]",
+        body="verify: python3 scripts/verify64.py alpha\n",
+        assignee="coder",
+    )
+    c2 = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 2/3] 02 Beta [review]",
+        body="verify: python3 scripts/verify64.py beta\n",
+        assignee="coder",
+    )
+    c3 = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 3/3] 03 Gamma [review]",
+        assignee="coder",
+    )
+    conn.execute(
+        "INSERT INTO task_runs VALUES (1, ?, 'coder', 'review_requested', NULL, 'ok', 1000, 1600)", (c1,)
+    )
+    conn.execute(
+        "INSERT INTO task_runs VALUES (2, ?, 'reviewer', 'completed', NULL, 'approved', 1610, 1730)", (c1,)
+    )
+    # Card 2 has a self-review run by coder!
+    conn.execute(
+        "INSERT INTO task_runs VALUES (3, ?, 'coder', 'changes_requested', NULL, 'self review', 2000, 2120)", (c2,)
+    )
+    conn.execute(
+        "INSERT INTO task_runs VALUES (4, ?, 'coder', 'review_requested', NULL, 'card 3', 3000, 3120)", (c3,)
+    )
+    conn.commit()
+    fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(coder_db), "session_id": "s_w1"}, run_id=1)
+    fake_hermes_env.db._record_event(conn, c1, "owner_admitted", {"db": str(rev_db), "session_id": "s_r1"}, run_id=2)
+    fake_hermes_env.db._record_event(conn, c2, "owner_admitted", {"db": str(coder_db), "session_id": "s_self"}, run_id=3)
+
+    rep = activity.diagnose_board(cards="1-2", board="default")
+    assert rep["ok"] is True
+    assert [c["card"] for c in rep["cards"]] == [1, 2]
+    assert rep["totals"]["base"]["in"] == 120000
+    assert rep["totals"]["reviewer"]["in"] == 55000
+    checks_by_name = {ch["name"]: ch for ch in rep["checks"]}
+    assert checks_by_name["self_review_isolation"]["status"] == "FAIL"
+    assert "Card 2 run #3" in checks_by_name["self_review_isolation"]["detail"]
+    assert checks_by_name["reviewer_model_isolation"]["status"] == "OK"
+    assert checks_by_name["calling_mom_verify_gate"]["status"] == "WARN"
+    assert rep["error_audit"]["actionable_counts"] == {"lsp_timeout": 1, "stream_drop": 1}
+    assert rep["error_audit"]["benign_counts"] == {"tdd_terminal_exit": 1, "verify_poll": 1}
+
+    txt = activity.format_diagnose_report(rep)
+    assert "Card 1" in txt and "Card 2" in txt and "Card 3" not in txt
+    assert "[FAIL] self_review_isolation" in txt
+    assert "lsp_timeout=1" in txt
+
+    # CLI subcommand wiring
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["diagnose", "1-2"])
+    assert cli.handle_cli(args) == 0

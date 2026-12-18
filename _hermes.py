@@ -763,6 +763,27 @@ def save_profile_config(cfg: dict[str, Any], profile: str | None = None) -> None
         save_config(cfg)
 
 
+def profile_dir(profile: str | None = None) -> Path:
+    """Return the HERMES_HOME directory for ``profile`` (or the active profile when None)."""
+    target_profile = (profile or "").strip() or current_profile()
+    try:
+        from hermes_cli.profiles import get_profile_dir
+
+        return Path(get_profile_dir(target_profile))
+    except Exception:
+        if target_profile != "default":
+            home = os.environ.get("HERMES_HOME", "").strip()
+            if home and target_profile == current_profile():
+                return Path(home)
+            return Path.home() / ".hermes" / "profiles" / target_profile
+        try:
+            from hermes_constants import get_default_hermes_root
+
+            return Path(get_default_hermes_root())
+        except Exception:
+            return Path.home() / ".hermes"
+
+
 def plugin_installed(slug: str, *, profile: str | None = None) -> bool:
     """Check whether directory plugin ``slug`` is installed in ``profile``'s own plugins directory."""
     clean = str(slug or "").strip()

@@ -77,6 +77,19 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
     sp_log.add_argument("--reset-tokens", action="store_true", help="Reset the token usage summary counter to now (non-destructive; keeps DB history)")
     sp_log.add_argument("--tail", type=int, default=25, help="Show the last N log entries (default: 25)")
 
+    sp_diag = sub.add_parser(
+        "diagnose",
+        help="Run zero-LLM card diagnostics (tokens, timing, verify duplication, isolation checks, and errors.log audit)",
+    )
+    sp_diag.add_argument(
+        "cards",
+        nargs="?",
+        default=None,
+        help="Card number or range to inspect (e.g. '22', '1-15', '1,5,19-22'; default: all executed cards)",
+    )
+    sp_diag.add_argument("--board", default=None, help="Kanban board slug (defaults to active board)")
+    sp_diag.add_argument("--error-tail", type=int, default=400, help="Lines per errors.log to inspect (default: 400)")
+
 
 def _skills_root() -> Path:
     here = Path(__file__).resolve().parent
@@ -845,6 +858,15 @@ def _cmd_log(args: Any | None = None) -> int:
     return 0
 
 
+def _cmd_diagnose(args: Any | None = None) -> int:
+    cards = getattr(args, "cards", None) if args is not None else None
+    board = getattr(args, "board", None) if args is not None else None
+    error_tail = int(getattr(args, "error_tail", 400) or 400) if args is not None else 400
+    report = activity.diagnose_board(cards=cards, board=board, error_tail=error_tail)
+    print(activity.format_diagnose_report(report))
+    return 0 if report.get("ok") else 1
+
+
 def handle_cli(args: Any) -> int:
     cmd = getattr(args, "superpowers_cmd", None) or "status"
     if cmd == "doctor":
@@ -853,4 +875,6 @@ def handle_cli(args: Any) -> int:
         return _cmd_setup(args)
     if cmd == "log":
         return _cmd_log(args)
+    if cmd == "diagnose":
+        return _cmd_diagnose(args)
     return _cmd_status()

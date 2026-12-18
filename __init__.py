@@ -116,10 +116,16 @@ def register(ctx: Any) -> None:
     ctx.register_hook("post_tool_call", _on_post_tool)
     ctx.register_hook("transform_tool_result", lambda **kw: escalation.on_tool_result(ctx, **kw))
 
-    # 4. Register non-shadowing /superpowers status command (deliberately do NOT shadow /using-superpowers!)
+    # 4. Register non-shadowing /superpowers status & diagnose command (deliberately do NOT shadow /using-superpowers!)
     register_cmd = getattr(ctx, "register_command", None)
     if callable(register_cmd):
-        def _slash_status(*_args: Any, **_kwargs: Any) -> str:
+        def _slash_status(user_args: str = "", *_args: Any, **_kwargs: Any) -> str:
+            text = str(user_args or "").strip() if isinstance(user_args, str) else ""
+            parts = text.split(None, 1)
+            if parts and parts[0].lower() in {"diagnose", "diag"}:
+                spec = parts[1].strip() if len(parts) > 1 else None
+                report = activity.diagnose_board(cards=spec)
+                return activity.format_diagnose_report(report)
             raw = _hermes.load_config()
             sp = config.load_superpowers_config(raw)
             routes = config.resolve_effective_mom_routes(raw)
@@ -128,13 +134,13 @@ def register(ctx: Any) -> None:
                 f"Mom takeover: {routes['mom_provider'] or '?'}/{routes['mom_model'] or '?'} | "
                 f"Reviewer: {routes['reviewer_profile'] or '?'} | "
                 f"Takeover after {sp['worker_review_failures_before_mom']} failed reviews. "
-                "Start a session with `/using-superpowers <topic>`."
+                "Start a session with `/using-superpowers <topic>` or run `/superpowers diagnose [1-15]`."
             )
 
         register_cmd(
             "superpowers",
             _slash_status,
-            description="Show Superpowers for Hermes status and active Calling Mom integration settings",
+            description="Show Superpowers status or run zero-LLM board diagnostics (`/superpowers diagnose [1 | 1-15]`)",
         )
 
     # 5. Register `hermes superpowers` CLI command
@@ -145,7 +151,7 @@ def register(ctx: Any) -> None:
             help="Inspect, verify, and configure Superpowers for Hermes",
             setup_fn=cli.setup_parser,
             handler_fn=cli.handle_cli,
-            description="status: show settings and bootstrap sizes. doctor: verify Kanban/Calling Mom/skills. setup: configure review-failure Mom takeover and thresholds. log: sync and view execution log.",
+            description="status: show settings and bootstrap sizes. doctor: verify Kanban/Calling Mom/skills. setup: configure review-failure Mom takeover and thresholds. log: sync and view execution log. diagnose: run zero-LLM card and error-log diagnostics.",
         )
 
     logger.info("superpowers: registered Hermes-native plugin (%s)", skills_dir)
