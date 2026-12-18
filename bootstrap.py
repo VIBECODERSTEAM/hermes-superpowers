@@ -147,7 +147,7 @@ def _build_implementer_bootstrap(skills_dir: str) -> str:
         "1. **Context:** Use the brief and prior comments already in the initial prompt. Call `kanban_show(task_id=...)` only to inspect a different card. Read only cited line ranges of large spec or plan files.",
         "2. **Memory:** Recall project conventions from Mnemosyne when relevant. Store only durable architectural facts.",
         '3. **TDD:** Follow `skill_view("superpowers:test-driven-development")` (RED -> fail -> minimal GREEN -> pass) and `skill_view("superpowers:systematic-debugging")` on failures.',
-        '4. **Verify & Handoff:** Commit changes in `HERMES_KANBAN_WORKSPACE`, run tests (`skill_view("superpowers:verification-before-completion")`), and call `kanban_complete` with commit SHAs and test results. `calling-mom` runs `verify:` and routes `[review]` cards to the reviewer.',
+        '4. **Verify & Handoff:** Run this card\'s verification command and targeted tests for modified modules (`skill_view("superpowers:verification-before-completion")`), reserving the full whole-repository suite for `[Final Review]`. Commit in `HERMES_KANBAN_WORKSPACE` and call `kanban_complete` with commit SHAs and test results.',
         "5. **Calling Mom:** Follow pre-flight `HOLD`, `verify:` results, and Mom advice. Call `second_opinion` or `kanban_block(kind='needs_input')` when blocked on a design or review conflict.",
         "6. **Runtime:** Run commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook) and stop temporary processes before exit.",
         "</EXTREMELY_IMPORTANT>",

@@ -62,6 +62,7 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "Kanban Implementer" in impl_res["context"]
     assert "test-driven-development" in impl_res["context"]
     assert "already in the initial prompt" in impl_res["context"].lower()
+    assert "[final review]" in impl_res["context"].lower()
     assert "do not " not in impl_res["context"].lower()
     assert "never " not in impl_res["context"].lower()
     assert hook(session_id="w1", user_message="next", is_first_turn=False, platform="cli") is None
