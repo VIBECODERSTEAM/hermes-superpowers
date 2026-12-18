@@ -378,6 +378,76 @@ def clear_model_override_for_review(conn: Any, task_id: str) -> bool:
     return _hermes.set_model_override(conn, task_id, None)
 
 
+def ensure_independent_reviewer_assigned(
+    conn: Any,
+    task_id: str,
+    *,
+    reviewer_profile: str,
+    current_profile: str,
+) -> bool:
+    """Ensure a card in ``review`` is assigned to ``reviewer_profile`` when that profile exists.
+
+    Prevents an implementer that calls ``kanban_request_review`` without ``reviewer=...`` from
+    leaving ``assignee`` set to itself and subsequently claiming its own review.
+    Fails open (returns False) when ``reviewer_profile`` is unset, matches ``current_profile``,
+    or does not exist on this Hermes install.
+    """
+    rev = str(reviewer_profile or "").strip()
+    cur = str(current_profile or "").strip()
+    if not rev or rev == cur or not _hermes.profile_exists(rev):
+        return False
+    task = _hermes.get_task(conn, task_id)
+    if task is None or getattr(task, "status", None) != "review":
+        return False
+    if str(getattr(task, "assignee", "") or "").strip() == rev:
+        return False
+    return _hermes.assign_task(conn, task_id, rev)
+
+
+def _claimed_from_review(conn: Any, task: Any) -> bool:
+    """True when ``task`` is currently in ``review`` or its latest claim came from ``review``."""
+    if getattr(task, "status", None) == "review":
+        return True
+    events = _hermes.list_events(conn, task.id)
+    claimed = [ev for ev in events if ev.kind == "claimed"]
+    if not claimed:
+        return False
+    return str((claimed[-1].payload or {}).get("source_status") or "").strip().lower() == "review"
+
+
+def _redirect_misassigned_review_pre_llm(
+    conn: Any,
+    task: Any,
+    *,
+    reviewer_profile: str,
+    current_profile: str,
+) -> dict[str, str] | None:
+    """Zero-token safety net: if a non-reviewer profile claimed a review card while an independent
+    ``reviewer_profile`` exists, clear worker model_override, reclaim to ``review``, reassign to
+    ``reviewer_profile``, and block Turn 1 before spending any tokens."""
+    rev = str(reviewer_profile or "").strip()
+    cur = str(current_profile or "").strip()
+    if not rev or rev == cur or not _hermes.profile_exists(rev):
+        return None
+    if not _claimed_from_review(conn, task):
+        return None
+    clear_model_override_for_review(conn, task.id)
+    if getattr(task, "status", None) == "running":
+        _hermes.reclaim_task_self(
+            conn,
+            task.id,
+            reason=f"Superpowers routed review card from '{cur}' to independent reviewer '{rev}'",
+        )
+    _hermes.assign_task(conn, task.id, rev)
+    return {
+        "action": "block",
+        "message": (
+            f"Superpowers routed this review card from '{cur}' to independent reviewer '{rev}' "
+            "so the implementer does not review its own work."
+        ),
+    }
+
+
 _DEEPSEEK_PEAK_WINDOWS_UTC: tuple[tuple[int, int], ...] = ((1, 4), (6, 10))
 
 
@@ -504,9 +574,22 @@ def check_reviewer_pre_llm(
     if not task_id or not _hermes.has_kanban_db():
         return None
     try:
+        raw_cfg = _hermes.load_config()
+        routes = config.read_calling_mom_routes(raw_cfg)
+        cur_prof = _hermes.current_profile()
         with _hermes.connect_board(board) as conn:
             task = _hermes.get_task(conn, task_id)
-            if task is None or not getattr(task, "model_override", None):
+            if task is None:
+                return None
+            redirect = _redirect_misassigned_review_pre_llm(
+                conn,
+                task,
+                reviewer_profile=routes["reviewer_profile"],
+                current_profile=cur_prof,
+            )
+            if redirect is not None:
+                return redirect
+            if not getattr(task, "model_override", None):
                 return None
             old_mod = task.model_override
             _hermes.set_model_override(conn, task_id, None)
@@ -546,9 +629,20 @@ def check_worker_pre_llm(
     try:
         raw_cfg = _hermes.load_config()
         routes = config.resolve_effective_mom_routes(raw_cfg)
-        if routes["reviewer_profile"] and _hermes.current_profile() == routes["reviewer_profile"]:
+        cur_prof = _hermes.current_profile()
+        if routes["reviewer_profile"] and cur_prof == routes["reviewer_profile"]:
             return None
         with _hermes.connect_board(board) as conn:
+            task = _hermes.get_task(conn, task_id)
+            if task is not None:
+                redirect = _redirect_misassigned_review_pre_llm(
+                    conn,
+                    task,
+                    reviewer_profile=routes["reviewer_profile"],
+                    current_profile=cur_prof,
+                )
+                if redirect is not None:
+                    return redirect
             res = process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
             action = res.get("action")
             if action == "escalated_to_mom":

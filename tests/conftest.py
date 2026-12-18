@@ -361,6 +361,25 @@ class FakeKanbanModule:
         self._record_event(conn, task_id, "model_override_set", {"model": model, "provider": provider})
         return True
 
+    def assign_task(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        profile: Optional[str],
+    ) -> bool:
+        task = self.get_task(conn, task_id)
+        if task is None:
+            return False
+        if task.status == "running":
+            raise RuntimeError(f"cannot reassign {task_id}: currently running")
+        conn.execute(
+            "UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?",
+            (profile, self._now(), task_id),
+        )
+        conn.commit()
+        self._record_event(conn, task_id, "assigned", {"assignee": profile})
+        return True
+
     def reclaim_task(
         self,
         conn: sqlite3.Connection,
@@ -372,12 +391,19 @@ class FakeKanbanModule:
         task = self.get_task(conn, task_id)
         if task is None or task.status != "running":
             return False
+        events = self.list_events(conn, task_id)
+        claimed = [ev for ev in events if ev.kind == "claimed"]
+        retry_status = (
+            "review"
+            if claimed and (claimed[-1].payload or {}).get("source_status") == "review"
+            else "ready"
+        )
         conn.execute(
-            "UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?",
-            (self._now(), task_id),
+            "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
+            (retry_status, self._now(), task_id),
         )
         conn.commit()
-        self._record_event(conn, task_id, "reclaimed", {"manual": True, "reason": reason or ""})
+        self._record_event(conn, task_id, "reclaimed", {"manual": True, "reason": reason or "", "retry_status": retry_status})
         return True
 
     def link_tasks(self, conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:

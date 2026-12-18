@@ -279,6 +279,12 @@ def schedule_task(conn: Any, task_id: str, *, until: str, reason: str = "") -> b
     return bool(kb.schedule_task(conn, task_id, reason=reason, until=until))
 
 
+def assign_task(conn: Any, task_id: str, profile: str | None) -> bool:
+    if not hasattr(kb, "assign_task"):
+        return False
+    return bool(kb.assign_task(conn, task_id, profile))
+
+
 def set_model_override(
     conn: Any,
     task_id: str,

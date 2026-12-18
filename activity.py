@@ -1261,6 +1261,12 @@ def on_post_tool_call(
                     import escalation as _esc
                 if event_name == "worker_finished [OK -> review]" and not is_reviewer:
                     _esc.clear_model_override_for_review(conn, task_id)
+                    _esc.ensure_independent_reviewer_assigned(
+                        conn,
+                        task_id,
+                        reviewer_profile=routes["reviewer_profile"],
+                        current_profile=profile,
+                    )
                 elif tool_name == "kanban_request_changes" and is_reviewer:
                     _esc.restore_worker_model_override_after_review(conn, task_id)
                     _esc.defer_deepseek_card_after_review(conn, task_id, approved=False, board=board)

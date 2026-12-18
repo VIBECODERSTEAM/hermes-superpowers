@@ -1116,3 +1116,71 @@ def test_load_profile_config_bypasses_frozen_managed_worker_snapshot(monkeypatch
     got = _hermes.load_profile_config("coder")
     assert got["model"]["provider"] == "deepseek"
     assert got["superpowers"]["deepseek_offpeak_only"] is True
+
+
+def test_independent_reviewer_routing_prevents_worker_self_review_and_handles_missing_reviewer(
+    fake_hermes_env, mock_ctx, monkeypatch
+):
+    import activity
+    import escalation
+
+    conn = fake_hermes_env.db.connection()
+
+    # 1. Layer 1: worker calls kanban_request_review without reviewer= -> post_tool_call reassigns to reviewer
+    tid = fake_hermes_env.db.create_task(
+        conn, title="[plan:v1] [Task 22/38] 22 Conduct [review]", assignee="coder"
+    )
+    conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (tid,))
+    conn.commit()
+    assert fake_hermes_env.db.get_task(conn, tid).status == "review"
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    activity.on_post_tool_call(
+        tool_name="kanban_request_review",
+        args={"task_id": tid, "summary": "Completed card 22"},
+        result='{"ok": true}',
+        status="ok",
+    )
+    assert fake_hermes_env.db.get_task(conn, tid).assignee == "reviewer"
+
+    # 2. Layer 2: if coder somehow claimed a review-status card (even with worker model_override),
+    # check_worker_pre_llm clears override, reclaims to review, reassigns to reviewer, and vetoes Turn 1.
+    tid2 = fake_hermes_env.db.create_task(
+        conn, title="[plan:v1] [Task 23/38] 23 Misassigned Review [review]", assignee="coder"
+    )
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid2,))
+    conn.commit()
+    fake_hermes_env.db.set_model_override(conn, tid2, "gpt-6.3-astra", provider="openai-codex")
+    fake_hermes_env.db._record_event(conn, tid2, "claimed", {"source_status": "review", "profile": "coder"})
+    veto = escalation.check_worker_pre_llm(mock_ctx, task_id=tid2, board="default")
+    assert veto is not None and veto["action"] == "block"
+    t2 = fake_hermes_env.db.get_task(conn, tid2)
+    assert t2.status == "review"
+    assert t2.assignee == "reviewer"
+    assert t2.model_override is None
+
+    # 3. Missing reviewer profile -> zero exceptions, zero reassignment, zero block!
+    fake_hermes_env.profiles.discard("reviewer")
+    tid3 = fake_hermes_env.db.create_task(
+        conn, title="[plan:v1] [Task 24/38] 24 Standalone [review]", assignee="coder"
+    )
+    conn.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (tid3,))
+    conn.commit()
+    activity.on_post_tool_call(
+        tool_name="kanban_request_review",
+        args={"task_id": tid3, "summary": "Standalone review request"},
+        result='{"ok": true}',
+        status="ok",
+    )
+    assert fake_hermes_env.db.get_task(conn, tid3).assignee == "coder"
+
+    tid4 = fake_hermes_env.db.create_task(
+        conn, title="[plan:v1] [Task 25/38] 25 Standalone Claimed [review]", assignee="coder"
+    )
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid4,))
+    conn.commit()
+    fake_hermes_env.db._record_event(conn, tid4, "claimed", {"source_status": "review", "profile": "coder"})
+    assert escalation.check_worker_pre_llm(mock_ctx, task_id=tid4, board="default") is None
+    assert fake_hermes_env.db.get_task(conn, tid4).status == "running"
+    assert fake_hermes_env.db.get_task(conn, tid4).assignee == "coder"
