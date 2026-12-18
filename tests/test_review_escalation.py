@@ -1346,13 +1346,21 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     assert rep["error_audit"]["benign_counts"] == {"execute_code_blocked": 1, "tdd_terminal_exit": 1, "verify_poll": 1}
 
     txt = activity.format_diagnose_report(rep)
-    assert "Card 1" in txt and "Card 2" in txt and "Card 3" not in txt
+    assert f"Card 1 | {c1} | " in txt and "01 Alpha [review]" in txt
+    assert f"Card 2 | {c2} | " in txt and "Card 3" not in txt
+    assert "W_MIN" not in txt and "BASE_IN" not in txt
     assert "=== Card State & History ===" in txt
-    assert "unblocked -> ready" in txt
-    assert "/retry Fix both edge cases" in txt
+    assert "Key events:" not in txt
+    assert "Recent comments:" not in txt
+    assert "#1   coder                review_requested   10.0m [deepseek-flash]" in txt
+    assert "[deepseek-flash]  ok" not in txt
     assert "Error Log Audit (card-scoped)" in txt
     assert "[FAIL] self_review_isolation" in txt
-    assert "lsp_timeout=1" in txt and "card3.py" not in txt
+    # All matched error log entries (actionable + benign) are included for LLM inspection
+    assert "FAILED test_x" in txt
+    assert "lsp[ty] fresh diagnostics timed out for backend/app/a.py" in txt
+    assert "Stream drop on attempt 1/3" in txt
+    assert "card3.py" not in txt
 
     # Missing/truncated errors.log is OK (no crash, status OK, clear note)
     (coder_dir / "logs" / "errors.log").write_text(

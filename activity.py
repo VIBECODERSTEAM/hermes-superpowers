@@ -1418,6 +1418,7 @@ def _audit_error_logs(
     actionable_counts: dict[str, int] = {}
     benign_counts: dict[str, int] = {}
     samples: list[dict[str, str]] = []
+    entries: list[dict[str, Any]] = []
     windows = list(run_windows or [])
     sids = set(session_ids or set())
     max_win_end = max((hi for _, hi in windows), default=None)
@@ -1488,12 +1489,21 @@ def _audit_error_logs(
         })
         for ln in window:
             cat, is_act = _classify_error_log_line(ln)
+            ts = _parse_log_line_ts(ln)
+            entries.append({
+                "ts": ts if ts is not None else float("inf"),
+                "profile": p_name,
+                "category": cat,
+                "actionable": is_act,
+                "line": ln,
+            })
             if is_act:
                 actionable_counts[cat] = actionable_counts.get(cat, 0) + 1
-                if len(samples) < 12:
-                    samples.append({"profile": p_name, "category": cat, "line": ln[:240]})
+                samples.append({"profile": p_name, "category": cat, "line": ln})
             else:
                 benign_counts[cat] = benign_counts.get(cat, 0) + 1
+
+    entries.sort(key=lambda e: e["ts"])
 
     truncated_note = ""
     if scoped and windows and matched_lines == 0:
@@ -1510,6 +1520,7 @@ def _audit_error_logs(
         "actionable_counts": actionable_counts,
         "benign_counts": benign_counts,
         "actionable_samples": samples,
+        "entries": entries,
     }
 
 
@@ -1832,6 +1843,7 @@ def diagnose_board(
                 "card": num,
                 "label": label,
                 "task_id": t.id,
+                "title": str(t.title or ""),
                 "status": t.status,
                 "w_runs": w_runs,
                 "r_runs": r_runs,
@@ -1851,42 +1863,8 @@ def diagnose_board(
                 "r_v64": r_v64,
             })
 
-            # Collect rich current state + lifecycle history when inspecting <=3 cards or non-done active/blocked cards
+            # Collect current state + full run history when inspecting <=3 cards or active/blocked cards
             if (card_selector is not None and len(matched_tasks) <= 3) or t.status in {"blocked", "running", "review", "scheduled"}:
-                key_events: list[dict[str, Any]] = []
-                for ev in evs:
-                    ek = getattr(ev, "kind", "")
-                    if ek not in {"blocked", "unblocked", "scheduled", "model_override_set", "reclaimed", "completed"}:
-                        continue
-                    pl = getattr(ev, "payload", None) or {}
-                    if ek == "model_override_set":
-                        m_val = pl.get("model")
-                        det = f"model_override -> {m_val or 'cleared (default)'}"
-                    elif ek == "scheduled":
-                        det = f"scheduled until {pl.get('scheduled_until') or pl.get('until') or '?'} ({pl.get('reason') or ''})"
-                    elif ek == "unblocked":
-                        det = f"unblocked -> {pl.get('status') or 'ready'} ({pl.get('reason') or 'manual'})"
-                    elif ek == "blocked":
-                        det = f"blocked ({pl.get('kind') or ''}): {pl.get('reason') or ''}"
-                    elif ek == "reclaimed":
-                        det = f"reclaimed: {pl.get('reason') or ''}"
-                    else:
-                        det = f"{ek}: {pl.get('summary') or ''}"
-                    key_events.append({
-                        "ts": _utc_iso(getattr(ev, "created_at", 0) or 0),
-                        "kind": ek,
-                        "detail": _clean_one_line(det, limit=140),
-                    })
-                comments = _hermes.list_comments(conn, t.id)
-                recent_comments = [
-                    {
-                        "id": getattr(c, "id", 0),
-                        "ts": _utc_iso(getattr(c, "created_at", 0) or 0),
-                        "author": str(getattr(c, "author", "") or ""),
-                        "body": _clean_one_line(str(getattr(c, "body", "") or ""), limit=140),
-                    }
-                    for c in comments[-4:]
-                ]
                 sched_until = getattr(t, "scheduled_until", None)
                 card_details.append({
                     "label": label,
@@ -1899,9 +1877,7 @@ def diagnose_board(
                     "block_kind": getattr(t, "block_kind", None),
                     "block_reason": getattr(t, "block_reason", None),
                     "scheduled_until": _utc_iso(sched_until) if isinstance(sched_until, (int, float)) and sched_until > 0 else sched_until,
-                    "runs": run_history[-10:],
-                    "events": key_events[-10:],
-                    "recent_comments": recent_comments,
+                    "runs": run_history,
                 })
 
     checks: list[dict[str, str]] = [
@@ -2018,19 +1994,11 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
     ]
     rows = report.get("cards") or []
     if rows:
-        hdr = (
-            f"{'CARD':<7} {'TASK_ID':<10} {'STATE':<7} {'W':>2} {'R':>2} {'M':>2} "
-            f"{'W_MIN':>6} {'R_MIN':>6} {'BASE_IN':>9} {'BASE_OUT':>8} {'REV_IN':>8} {'REV_OUT':>7} | {'W_V':>3} {'G_V':>3} {'R_V':>3}"
-        )
-        lines.extend(["", hdr, "-" * len(hdr)])
+        lines.append("")
         for c in rows:
             lbl = str(c.get("label") or (f"Card {c['card']}" if c.get("card") is not None else c["task_id"]))
-            lines.append(
-                f"{lbl:<7} {c['task_id']:<10} {str(c['status'])[:7]:<7} "
-                f"{c['w_runs']:>2} {c['r_runs']:>2} {c['mom_runs']:>2} "
-                f"{c['w_min']:>5.1f}m {c['r_min']:>5.1f}m {c['base_in']:>9,} {c['base_out']:>8,} "
-                f"{c['rev_in']:>8,} {c['rev_out']:>7,} | {c['w_v64']:>3} {c['gate_v64']:>3} {c['r_v64']:>3}"
-            )
+            title_s = _clean_one_line(str(c.get("title") or ""), limit=140)
+            lines.append(f"{lbl} | {c['task_id']} | {c['status']} | {title_s}")
     else:
         lines.append("\nNo matching executed cards found.")
 
@@ -2070,21 +2038,12 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
             if d.get("block_reason"):
                 lines.append(f"    Block reason: {_clean_one_line(str(d['block_reason']), limit=180)}")
             if d.get("runs"):
-                lines.append("    Runs (recent):")
+                lines.append("    Runs:")
                 for rh in d["runs"]:
                     m_part = f" [{rh['model']}]" if rh.get("model") else ""
-                    note = rh.get("error") or rh.get("summary") or ("(in progress)" if rh["outcome"] == "active" else "")
                     lines.append(
-                        f"      #{rh['id']:<3} {rh['profile']:<20} {rh['outcome']:<17} {rh['min']:>5.1f}m{m_part}  {note}"
+                        f"      #{rh['id']:<3} {rh['profile']:<20} {rh['outcome']:<17} {rh['min']:>5.1f}m{m_part}"
                     )
-            if d.get("events"):
-                lines.append("    Key events:")
-                for ev in d["events"]:
-                    lines.append(f"      {ev['ts']} | {ev['detail']}")
-            if d.get("recent_comments"):
-                lines.append("    Recent comments:")
-                for cm in d["recent_comments"]:
-                    lines.append(f"      c#{cm['id']} [{cm['author']}] {cm['body']}")
 
     ea = report.get("error_audit") or {}
     scope_hdr = " (card-scoped)" if ea.get("scoped") else ""
@@ -2101,6 +2060,6 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
         lines.append(f"  Matched    : {ea.get('matched_lines', 0)} line(s)")
         lines.append(f"  Actionable : {act_str}")
         lines.append(f"  Benign/TDD : {ben_str}")
-        for smp in (ea.get("actionable_samples") or [])[:8]:
-            lines.append(f"    - [{smp['profile']}/{smp['category']}] {smp['line']}")
+        for ent in ea.get("entries") or []:
+            lines.append(f"    - [{ent['profile']}/{ent['category']}] {ent['line']}")
     return "\n".join(lines)
