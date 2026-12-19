@@ -27,7 +27,7 @@ Run read-only workflow, token, timing, and error-log diagnostics for one card (`
    - **Iteration Budgets & Protected Cards (`iteration_timeouts`, `protected_cards`):** Confirm `0` `timed_out` runs and confirm `[brainstorming]`, `[planning]`, `[execution-log]`, and `[Decision]` cards remain unassigned.
 
 3. **Audit `errors.log` (Separate Signal From Noise):**
-   - Treat `tdd_terminal_exit` (RED-phase test failures), `patch_retry`, `write_guard`, `verify_poll` (`verify running:` chunks), `review_redirect` (`This card is marked for review`), and `basic_plugin_scope` as **expected/benign**.
+   - Treat `tdd_terminal_exit` (RED-phase test failures), `patch_retry`, `write_guard`, `verify_poll` (`verify running:` chunks), `review_redirect` (`This card is marked for review`), `execute_code_blocked`, `execute_code_probe`, `read_file_not_found`, and `basic_plugin_scope` as **expected/benign**.
    - Investigate **actionable** items (`lsp_timeout`, `stream_drop`, `plugin_error`, `error_or_traceback`, `other_warning`) with targeted read-only inspection (e.g. matching timestamps in `agent.log` or the specific `task_runs` / session row).
 
 4. **Report Evidence First:**

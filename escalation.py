@@ -762,6 +762,101 @@ def _detect_privilege_escalation(command: str) -> str | None:
     return None
 
 
+_SESSION_VERIFY_RUN_COUNTS: dict[str, int] = {}
+
+
+def _reset_verify_guard_state() -> None:
+    """Clear in-process session verify run counters (used by unit tests)."""
+    _SESSION_VERIFY_RUN_COUNTS.clear()
+
+
+def _check_worker_verify_guard(
+    cmd_str: str,
+    *,
+    task_id: str,
+    session_id: str = "",
+) -> dict[str, str] | None:
+    """Project-agnostic Option B worker verify guard driven by the active card's ``verify:`` line.
+
+    - Never blocks ``reviewer`` profile, ``[Final Review]`` cards, cards without a ``verify:`` line,
+      direct unit runners (``pytest``, ``npm test``, etc.), or non-exec reads (``grep``/``sed``/``cat``).
+    - Always blocks cross-card verify targets (different target, multiple targets, or loops) on
+      non-``[Final Review]`` implementer cards.
+    - When ``calling_mom_verify_gate`` is active, caps direct same-card verify executions at
+      ``superpowers.max_worker_verify_runs`` (default ``2``) per worker session; uncapped in standalone mode.
+    """
+    if not task_id or not cmd_str or not _hermes.has_kanban_db():
+        return None
+    try:
+        raw_cfg = _hermes.load_config()
+        routes = config.read_calling_mom_routes(raw_cfg)
+        cur_prof = _hermes.current_profile()
+        if routes["reviewer_profile"] and cur_prof == routes["reviewer_profile"]:
+            return None
+
+        board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
+        with _hermes.connect_board(board) as conn:
+            task = _hermes.get_task(conn, task_id)
+        if task is None:
+            return None
+        title_l = (getattr(task, "title", "") or "").lower()
+        if "[final review]" in title_l or getattr(task, "status", None) == "review":
+            return None
+
+        m_ver = activity._VERIFY_CMD_LINE_RE.search(getattr(task, "body", "") or "")
+        if not m_ver:
+            return None
+        norm_verify = " ".join(m_ver.group(1).strip().split())
+        card_script, card_target = activity._extract_verify_signature(norm_verify)
+
+        same_hits: list[str] = []
+        cross_hits: list[str] = []
+        for seg in activity._SHELL_SEG_SPLIT_RE.split(cmd_str):
+            hit = activity._match_verify_segment(seg, norm_verify, card_script, card_target)
+            if hit is None:
+                continue
+            lbl, is_cross = hit
+            if is_cross:
+                cross_hits.append(lbl)
+            else:
+                same_hits.append(lbl)
+
+        if cross_hits:
+            target_desc = f"`{card_target}`" if card_target else f"`{norm_verify}`"
+            return {
+                "action": "block",
+                "message": (
+                    f"Blocked by Superpowers verify scope guard: this card's verify target is {target_desc}, "
+                    f"not `{cross_hits[0]}`. Run direct targeted unit/module tests for modified files; "
+                    "cross-card and multi-target verify suites are reserved for `[Final Review]`."
+                ),
+            }
+
+        if not same_hits:
+            return None
+
+        sp_cfg = config.load_superpowers_config(raw_cfg)
+        cm_gate_on, _ = config.resolve_calling_mom_verify_gate(raw_cfg)
+        cap = int(sp_cfg.get("max_worker_verify_runs", 2))
+        if cm_gate_on and cap > 0:
+            key = session_id or f"task:{task_id}"
+            used = _SESSION_VERIFY_RUN_COUNTS.get(key, 0)
+            if used >= cap:
+                return {
+                    "action": "block",
+                    "message": (
+                        f"Blocked by Superpowers verify cap: this worker session already ran the card's `verify:` "
+                        f"harness {used}/{cap} times while `calling-mom`'s verify gate is active. "
+                        "Use direct targeted tests (e.g. `pytest`, `npm test`) for edits, then commit and call "
+                        "`kanban_complete` so `calling-mom` executes the authoritative `verify:` gate once."
+                    ),
+                }
+            _SESSION_VERIFY_RUN_COUNTS[key] = used + len(same_hits)
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: worker verify guard failed for %s: %s", task_id, exc)
+    return None
+
+
 def on_pre_tool(
     ctx: Any,
     tool_name: str = "",
@@ -769,7 +864,7 @@ def on_pre_tool(
     session_id: str | None = None,
     **_: Any,
 ) -> dict[str, str] | None:
-    """Block closed-session tools, privilege escalation commands, and interactive-chat background daemons."""
+    """Block closed-session tools, privilege escalation commands, interactive background daemons, and worker verify sprawl."""
     sid = str(session_id or "").strip()
     if sid:
         closed = state.get_closed_session(sid)
@@ -806,6 +901,10 @@ def on_pre_tool(
                     "self-cleaning command or test fixture."
                 ),
             }
+        if task_id:
+            verify_block = _check_worker_verify_guard(cmd_str, task_id=task_id, session_id=sid)
+            if verify_block is not None:
+                return verify_block
 
     return None
 

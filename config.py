@@ -10,6 +10,7 @@ DEFAULTS: dict[str, Any] = {
     "mom_failures_after_advice_before_human": 2,
     "deepseek_offpeak_only": False,
     "calling_mom_verify_gate": "auto",
+    "max_worker_verify_runs": 2,
 }
 
 _DEFAULT_VERIFY_ALLOW = [
@@ -76,6 +77,8 @@ def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[st
         cfg["worker_review_failures_before_mom"] = DEFAULTS["worker_review_failures_before_mom"]
     if cfg["mom_failures_after_advice_before_human"] < 1:
         cfg["mom_failures_after_advice_before_human"] = DEFAULTS["mom_failures_after_advice_before_human"]
+    if cfg["max_worker_verify_runs"] < 0:
+        cfg["max_worker_verify_runs"] = DEFAULTS["max_worker_verify_runs"]
     raw_gate = section.get("calling_mom_verify_gate") if isinstance(section, dict) else None
     if isinstance(raw_gate, bool):
         cfg["calling_mom_verify_gate"] = "on" if raw_gate else "off"

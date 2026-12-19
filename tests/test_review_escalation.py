@@ -1588,3 +1588,130 @@ def test_diagnose_board_run_telemetry_reclaim_reasons_and_verify_accuracy(fake_h
     assert "verify64.py beta (x1)" in txt
     assert "reason=Cleared worker model_override (gpt-6.3-astra)" in txt
     assert "batch=0/1 rf=0 sf=0 insp=0 test=0 ver=0 ec=1" in txt
+
+
+def test_worker_verify_guard_blocks_cross_card_and_caps_same_card_when_gate_active(fake_hermes_env, monkeypatch):
+    """Option B guard: blocks cross-card verify targets, caps same-card verify at 2 when gate is active,
+    stays uncapped standalone, and never blocks reviewer, [Final Review], unit runners, or grep/sed/cat reads."""
+    import _hermes
+    import escalation
+
+    escalation._reset_verify_guard_state()
+    fake_hermes_env.config["calling_mom"] = {"reviewer_profile": "reviewer"}
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on"}
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+
+    conn = fake_hermes_env.db.connection()
+    tid = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 29/38] 29 Table [review]",
+        body="verify: python3 scripts/verify64.py table\n",
+        assignee="coder",
+    )
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    def _run(cmd: str, sid: str = "sess-1"):
+        return escalation.on_pre_tool(None, tool_name="terminal", args={"command": cmd}, session_id=sid)
+
+    # Non-exec reads, help flags, and generic unit runners NEVER trigger or count toward cap
+    assert _run("grep -n table scripts/verify64.py") is None
+    assert _run("sed -n '1,50p' scripts/verify64.py") is None
+    assert _run("cat scripts/verify64.py | head -20") is None
+    assert _run("python3 scripts/verify64.py --help") is None
+    assert _run("pytest -q tests/test_table.py") is None
+    assert _run("npm test") is None
+
+    # Cross-card single target, multi-target, and shell loops are blocked immediately
+    b1 = _run("python3 scripts/verify64.py presence --chromium-smoke")
+    assert b1 is not None and b1["action"] == "block"
+    assert "table" in b1["message"] and "Final Review" in b1["message"]
+
+    b2 = _run("python3 scripts/verify64.py table presence")
+    assert b2 is not None and b2["action"] == "block"
+
+    b3 = _run("for k in presence ratings; do python3 scripts/verify64.py $k --chromium-smoke; done")
+    assert b3 is not None and b3["action"] == "block"
+
+    # Same-card verify allowed up to cap = 2 per session, 3rd blocked
+    assert _run("python3 scripts/verify64.py table --chromium-smoke") is None
+    assert _run("python3 scripts/verify64.py table") is None
+    b_cap = _run("python3 scripts/verify64.py table --chromium-smoke")
+    assert b_cap is not None and b_cap["action"] == "block"
+    assert "2" in b_cap["message"]
+
+    # Unit runners and grep still pass after cap is reached
+    assert _run("pytest -q tests/test_table.py") is None
+    assert _run("grep -n table scripts/verify64.py") is None
+
+    # Fresh session gets its own cap of 2
+    assert _run("python3 scripts/verify64.py table --chromium-smoke", sid="sess-2") is None
+
+    # Standalone mode (calling_mom_verify_gate = off): cross-card still blocked, same-card uncapped
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "off"}
+    assert _run("python3 scripts/verify64.py dawn", sid="sess-standalone")["action"] == "block"
+    for _ in range(4):
+        assert _run("python3 scripts/verify64.py table", sid="sess-standalone") is None
+
+    # Reviewer profile is never blocked (even cross-card or >2 runs)
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on"}
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "reviewer")
+    monkeypatch.setenv("HERMES_PROFILE", "reviewer")
+    assert _run("python3 scripts/verify64.py presence", sid="sess-rev") is None
+    for _ in range(3):
+        assert _run("python3 scripts/verify64.py table", sid="sess-rev") is None
+
+    # [Final Review] card is never blocked even on worker profile
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+    tid_final = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Final Review] Whole-branch audit [crit] [review]",
+        body="verify: python3 scripts/verify64.py all\n",
+        assignee="coder",
+    )
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid_final)
+    assert _run("python3 scripts/verify64.py presence", sid="sess-final") is None
+    for _ in range(3):
+        assert _run("python3 scripts/verify64.py all", sid="sess-final") is None
+
+
+def test_diagnose_classifies_benign_probe_errors_while_keeping_real_errors_actionable():
+    """execute_code scratch probe errors and read_file File not found are benign; real failures stay actionable."""
+    import activity
+
+    cat, act = activity._classify_error_log_line(
+        '2026-12-19 06:19:20,872 WARNING [local-8ff5] agent.tool_executor: Tool execute_code returned error (0.21s): '
+        '{"status": "error", "output": "\\n--- stderr ---\\nTraceback (most recent call last):\\n  File \\"/home/u/.hermes/cache/scratch/hermes_kernel_1/hermes_kernel_runner.py\\", line 1"}'
+    )
+    assert (cat, act) == ("execute_code_probe", False)
+
+    cat2, act2 = activity._classify_error_log_line(
+        '2026-12-19 07:31:08,725 WARNING [local-17c5] agent.tool_executor: Tool execute_code returned error (0.62s): '
+        '{"status": "error", "output": "/home/u/DESIGN.MD\\n  7: excerpt"}'
+    )
+    assert (cat2, act2) == ("execute_code_probe", False)
+
+    cat3, act3 = activity._classify_error_log_line(
+        '2026-12-19 07:49:45,652 WARNING [local-cd04] agent.tool_executor: Tool read_file returned error (0.22s): '
+        '{"content": "", "error": "File not found: /tmp/missing.py"}'
+    )
+    assert (cat3, act3) == ("read_file_not_found", False)
+
+    # Real errors remain actionable
+    assert activity._classify_error_log_line(
+        "2026-12-19 09:51:16,810 WARNING agent.stream_diag: Stream drop on attempt 1/3"
+    ) == ("stream_drop", True)
+    assert activity._classify_error_log_line(
+        "2026-12-19 09:51:16,810 WARNING hermes.lint.lsp: lsp[ty] fresh diagnostics timed out"
+    ) == ("lsp_timeout", True)
+    assert activity._classify_error_log_line(
+        "2026-12-19 09:51:16,810 WARNING superpowers: activity.on_post_tool_call failed"
+    ) == ("plugin_error", True)
+    assert activity._classify_error_log_line(
+        "2026-12-19 09:51:16,810 ERROR [local-1234] run_agent: Unhandled exception in turn"
+    ) == ("error_or_traceback", True)
+    assert activity._classify_error_log_line(
+        "2026-12-19 09:51:16,810 WARNING plugins.memory: Memory provider 'mnemosyne' is turned off"
+    ) == ("other_warning", True)

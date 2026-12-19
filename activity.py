@@ -1379,6 +1379,12 @@ def _classify_error_log_line(line: str) -> tuple[str, bool]:
         return "tdd_terminal_exit", False
     if "tool execute_code returned error" in low and "blocked: execute_code" in low:
         return "execute_code_blocked", False
+    if "tool execute_code returned error" in low and (
+        "hermes_kernel_runner.py" in low or '"status": "error"' in low
+    ) and "superpowers:" not in low and "calling-mom" not in low and "calling_mom" not in low:
+        return "execute_code_probe", False
+    if "tool read_file returned error" in low and "file not found" in low:
+        return "read_file_not_found", False
     if "fresh diagnostics timed out" in low or "hermes.lint.lsp:" in low:
         return "lsp_timeout", True
     if "stream drop" in low or "streaming failed" in low or "agent.stream_diag" in low:
@@ -1581,8 +1587,11 @@ def _match_verify_segment(seg: str, norm_verify: str, card_script: str, card_tar
             return None
         script_name = (m.group(1) or "").strip()
         arg_tail = " ".join((m.group(2) or "").strip().split())
+        arg_tokens_l = [tok.lower() for tok in arg_tail.split() if tok]
+        if any(tok in {"-h", "--help", "--list"} for tok in arg_tokens_l):
+            return None
         label = f"{script_name} {arg_tail}".strip() if arg_tail else script_name
-        pos_args = [tok.lower() for tok in arg_tail.split() if tok and not tok.startswith("-")]
+        pos_args = [tok for tok in arg_tokens_l if not tok.startswith("-")]
         is_cross = bool(
             card_script
             and script_name.lower() == card_script
