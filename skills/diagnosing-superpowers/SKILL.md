@@ -19,8 +19,9 @@ Run read-only workflow, token, timing, and error-log diagnostics for one card (`
 
 2. **Compare Actual Results Against Expected Behavior:**
    - **Independent Reviewer Isolation (`self_review_isolation`):** Confirm `0` worker self-review runs (only the configured `reviewer` profile should review or return `changes_requested`).
-   - **Reviewer Model Isolation (`reviewer_model_isolation` & `stray_model_override`):** Confirm every reviewer run executed on the reviewer's own configured model and no `review`/`done` card retains a worker `model_override`.
+   - **Reviewer Model Isolation (`reviewer_model_isolation` & `stray_model_override`):** Confirm every reviewer run executed on the reviewer's own configured model, no `review`/`done` card retains a worker `model_override`, and no reviewer runs were reclaimed due to a leftover worker `model_override`.
    - **Model & Token Balance:** Compare Base Worker vs Reviewer vs Mom Takeover (`IN`, `OUT`, `CACHE` hit rate, run counts, and minutes per card). Flag unexpected Mom spikes or rising reviewer input tokens.
+   - **Per-Run Tool & Verify Telemetry (`=== Card State & History ===`):** Inspect inline metrics on each run (`batch=batched/turns`, `rf=read_file`, `sf=search_files`, `insp=shell_inspect`, `test=unit_tests`, `ver=verify_calls(xCrossCard)`, `ec=execute_code`), `ver_cmds:` sub-lines (exact deduplicated verify commands executed), and `reason=` on `reclaimed` runs.
    - **Verify Gate Efficiency (`calling_mom_verify_gate`):** When `calling-mom` verify delegation is active, note any runs that still executed a redundant full `verify:` command right before handoff.
    - **DeepSeek Off-Peak Policy (`deepseek_offpeak`):** When enabled, confirm DeepSeek worker runs started outside Mon–Fri `01:00–04:00` and `06:00–10:00 UTC`.
    - **Iteration Budgets & Protected Cards (`iteration_timeouts`, `protected_cards`):** Confirm `0` `timed_out` runs and confirm `[brainstorming]`, `[planning]`, `[execution-log]`, and `[Decision]` cards remain unassigned.

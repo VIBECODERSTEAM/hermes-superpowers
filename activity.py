@@ -1147,12 +1147,16 @@ def _classify_tool_result(result: Any) -> tuple[str, str]:
             text = raw
 
     low = text.lower()
-    # Calling Mom async verify: polling wait — skip completely to avoid log spam
-    if "verify running:" in low or "call kanban_complete again" in low:
-        return "ignore", ""
     # Calling Mom intercepts kanban_complete on [review] cards and hands off to reviewer — that IS success!
+    # Check BEFORE verify-poll ignore because Calling Mom's redirect ends with "do not call kanban_complete again".
     if "handed to the reviewer profile" in low or ("marked for review" in low and "kanban_request_review" in low):
         return "review_handoff", ""
+    # Calling Mom async verify: polling wait — skip completely to avoid log spam
+    if "verify running:" in low or (
+        ("call kanban_complete again" in low or "call kanban_request_review again" in low)
+        and "do not call kanban_complete again" not in low
+    ):
+        return "ignore", ""
     if is_err:
         return "blocked", text or "rejected"
     if any(
@@ -1281,7 +1285,12 @@ def on_post_tool_call(
 _TASK_NUM_RE = re.compile(r"\[Task\s+(\d+)/", re.I)
 _HEX_PREFIX_RE = re.compile(r"^(?:t_)?([0-9a-f]{4,16})$", re.I)
 _VERIFY_CMD_LINE_RE = re.compile(r"(?im)^\s*verify\s*:\s*(.+?)\s*$")
-_FULL_VERIFY_CALL_RE = re.compile(r"python3?\s+scripts/verify\S*\.py\s+[a-z0-9_-]+", re.I)
+_FULL_VERIFY_CALL_RE = re.compile(r"(?:^|\s)(?:(?:python3?|bash|sh)\s+|\./)(?:\S*/)?(verify\S*\.(?:py|sh))(?:\s+([^|;&\n>]+))?", re.I)
+_SHELL_INSPECT_RE = re.compile(r"\b(sed|grep|rg|egrep|fgrep|cat|head|tail|find|awk|wc|nl)\b")
+_UNIT_TEST_RE = re.compile(r"\b(?:pytest|vitest|jest|mocha|unittest)\b|\b(?:cargo|go|npm|pnpm|yarn|bun)\s+test\b", re.I)
+_SHELL_SEG_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
+_SHELL_PREFIX_RE = re.compile(r"^(?:(?:timeout(?:\s+\S+)?|set\s+-[a-zA-Z]+|set\s+-o\s+\S+)\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+")
+_NON_EXEC_LEADING_RE = re.compile(r"^(?:grep|rg|egrep|fgrep|sed|awk|cat|head|tail|less|wc|ls|stat|git|diff|echo|printf|test|\[)\b", re.I)
 _LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:[.,]\d+)?\s+")
 _LOG_SID_RE = re.compile(r"\[\s*([a-z0-9_-]+-[0-9a-f]{12,})\s*\]", re.I)
 
@@ -1524,17 +1533,89 @@ def _audit_error_logs(
     }
 
 
-def _inspect_session_verify_calls(db_path: str, sid: str, card_verify_cmd: str) -> tuple[int, bool]:
-    """Return ``(full_verify_count, ran_verify_right_before_handoff)`` from a worker/reviewer session."""
+def _extract_verify_signature(cmd: str) -> tuple[str, str]:
+    """Extract ``(script_basename_lower, first_positional_arg_lower)`` from a ``verify:`` command, if present."""
+    clean = " ".join((cmd or "").strip().split())
+    if not clean:
+        return "", ""
+    m = _FULL_VERIFY_CALL_RE.search(clean)
+    if not m:
+        return "", ""
+    script = (m.group(1) or "").strip().lower()
+    rest_tokens = [tok for tok in (m.group(2) or "").strip().split() if tok and not tok.startswith("-")]
+    target = rest_tokens[0].lower() if rest_tokens else ""
+    return script, target
+
+
+def _parse_terminal_command(raw_args: Any) -> str:
+    """Extract the shell command string from serialized or dict ``terminal`` tool arguments."""
+    if isinstance(raw_args, dict):
+        return str(raw_args.get("command") or "")
+    s = str(raw_args or "")
+    try:
+        parsed = json.loads(s)
+        if isinstance(parsed, dict) and "command" in parsed:
+            return str(parsed.get("command") or "")
+    except Exception:
+        pass
+    return s
+
+
+def _match_verify_segment(seg: str, norm_verify: str, card_script: str, card_target: str) -> tuple[str, bool] | None:
+    """Return ``(short_label, is_cross_card)`` if shell segment actually executes a verify harness, else None."""
+    s = seg.strip()
+    if s.startswith("env "):
+        s = s[4:].lstrip()
+    s = _SHELL_PREFIX_RE.sub("", s).strip()
+    if not s or _NON_EXEC_LEADING_RE.match(s):
+        return None
+    # Strip trailing pipes/redirections for clean matching & display
+    core = re.split(r"\s*(?:\||2>&1|>>?|<)", s, maxsplit=1)[0].strip()
+    if not core or _NON_EXEC_LEADING_RE.match(core):
+        return None
+    m = _FULL_VERIFY_CALL_RE.search(core)
+    if m:
+        # Ensure nothing like `grep ... python3 scripts/verify...` preceded it
+        prefix = core[: m.start()].strip()
+        if prefix and _NON_EXEC_LEADING_RE.match(prefix):
+            return None
+        script_name = (m.group(1) or "").strip()
+        arg_tail = " ".join((m.group(2) or "").strip().split())
+        label = f"{script_name} {arg_tail}".strip() if arg_tail else script_name
+        pos_args = [tok.lower() for tok in arg_tail.split() if tok and not tok.startswith("-")]
+        is_cross = bool(
+            card_script
+            and script_name.lower() == card_script
+            and card_target
+            and pos_args
+            and (pos_args[0] != card_target or len(pos_args) > 1)
+        )
+        return label[:90], is_cross
+    if norm_verify and core.lower().startswith(norm_verify.lower()):
+        return core[:90], False
+    return None
+
+
+def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> dict[str, Any]:
+    """Collect project-agnostic per-session batching, tool mix, unit-test, and verify-harness metrics."""
+    empty = {
+        "turns": 0,
+        "batched": 0,
+        "read_file": 0,
+        "search_files": 0,
+        "shell_inspect": 0,
+        "unit_tests": 0,
+        "execute_code": 0,
+        "verify_calls": 0,
+        "cross_card_verify": 0,
+        "verify_cmds": {},
+        "pre_handoff_verify": False,
+    }
     if not db_path or not sid:
-        return 0, False
+        return empty
     p = Path(db_path)
     if not p.is_file():
-        return 0, False
-    full_count = 0
-    last_terminal_was_full = False
-    before_handoff = False
-    norm_verify = card_verify_cmd.strip()
+        return empty
     try:
         conn = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
         try:
@@ -1545,33 +1626,83 @@ def _inspect_session_verify_calls(db_path: str, sid: str, card_verify_cmd: str) 
         finally:
             conn.close()
     except Exception:
-        return 0, False
+        return empty
+
+    norm_verify = " ".join(card_verify_cmd.strip().split())
+    card_script, card_target = _extract_verify_signature(norm_verify)
+    turns = batched = rf = sf = insp = unit_tests = ec = v_calls = cross_v = 0
+    verify_cmds: dict[str, int] = {}
+    last_terminal_was_full = False
+    pre_handoff = False
 
     for (tc_raw,) in rows:
         try:
             tcs = json.loads(tc_raw)
         except Exception:
             continue
-        for tc in (tcs if isinstance(tcs, list) else []):
-            fn = tc.get("function") if isinstance(tc, dict) else None
-            name = (fn.get("name") if isinstance(fn, dict) else (tc.get("name") if isinstance(tc, dict) else "")) or ""
-            args = str((fn.get("arguments") if isinstance(fn, dict) else (tc.get("arguments") if isinstance(tc, dict) else "")) or "")
-            if name == "terminal":
-                is_full = bool(
-                    (norm_verify and norm_verify in args)
-                    or _FULL_VERIFY_CALL_RE.search(args)
-                )
-                if is_full:
-                    full_count += 1
+        if not isinstance(tcs, list):
+            continue
+        turns += 1
+        if len(tcs) > 1:
+            batched += 1
+        for tc in tcs:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else None
+            name = (fn.get("name") if isinstance(fn, dict) else tc.get("name")) or ""
+            raw_args = (fn.get("arguments") if isinstance(fn, dict) else tc.get("arguments")) or ""
+            if name == "read_file":
+                rf += 1
+            elif name == "search_files":
+                sf += 1
+            elif name == "execute_code":
+                ec += 1
+            elif name == "terminal":
+                cmd = _parse_terminal_command(raw_args)
+                cmd_one = " ".join(cmd.split())
+                matched_here: list[tuple[str, bool]] = []
+                for seg in _SHELL_SEG_SPLIT_RE.split(cmd):
+                    hit = _match_verify_segment(seg, norm_verify, card_script, card_target)
+                    if hit is not None:
+                        matched_here.append(hit)
+                if matched_here:
+                    for lbl, is_cross in matched_here:
+                        v_calls += 1
+                        if is_cross:
+                            cross_v += 1
+                        verify_cmds[lbl] = verify_cmds.get(lbl, 0) + 1
                     last_terminal_was_full = True
+                elif _UNIT_TEST_RE.search(cmd_one):
+                    unit_tests += 1
+                    last_terminal_was_full = False
                 else:
-                    # git add/commit/status/diff between verify and handoff does not erase a pre-handoff full verify
-                    if not any(g in args for g in ("git add", "git commit", "git status", "git diff", "git log")):
+                    if not any(g in cmd_one for g in ("git add", "git commit", "git status", "git diff", "git log")):
                         last_terminal_was_full = False
+                        if _SHELL_INSPECT_RE.search(cmd_one):
+                            insp += 1
             elif name in {"kanban_complete", "kanban_request_review"}:
                 if last_terminal_was_full:
-                    before_handoff = True
-    return full_count, before_handoff
+                    pre_handoff = True
+
+    return {
+        "turns": turns,
+        "batched": batched,
+        "read_file": rf,
+        "search_files": sf,
+        "shell_inspect": insp,
+        "unit_tests": unit_tests,
+        "execute_code": ec,
+        "verify_calls": v_calls,
+        "cross_card_verify": cross_v,
+        "verify_cmds": verify_cmds,
+        "pre_handoff_verify": pre_handoff,
+    }
+
+
+def _inspect_session_verify_calls(db_path: str, sid: str, card_verify_cmd: str) -> tuple[int, bool]:
+    """Return ``(full_verify_count, ran_verify_right_before_handoff)`` from a worker/reviewer session."""
+    tel = _inspect_session_telemetry(db_path, sid, card_verify_cmd)
+    return int(tel["verify_calls"]), bool(tel["pre_handoff_verify"])
 
 
 def _read_calling_mom_gate_counts() -> dict[str, int]:
@@ -1656,6 +1787,7 @@ def diagnose_board(
     timed_out_runs: list[str] = []
     dup_pre_handoff_verify: list[str] = []
     stray_overrides: list[str] = []
+    reviewer_override_reclaims: list[str] = []
     protected_issues: list[str] = []
     selected_run_windows: list[tuple[float, float]] = []
     selected_session_ids: set[str] = set()
@@ -1730,9 +1862,17 @@ def diagnose_board(
                 continue
             evs = task_events_map.get(t.id, [])
             claim_source_by_run: dict[int, str] = {}
+            reclaim_reason_by_run: dict[int, str] = {}
             for ev in evs:
-                if getattr(ev, "kind", "") == "claimed" and getattr(ev, "run_id", None) is not None:
-                    claim_source_by_run[int(ev.run_id)] = str((getattr(ev, "payload", None) or {}).get("source_status") or "")
+                ev_rid = getattr(ev, "run_id", None)
+                if ev_rid is None:
+                    continue
+                ev_kind = getattr(ev, "kind", "")
+                pl = getattr(ev, "payload", None) or {}
+                if ev_kind == "claimed":
+                    claim_source_by_run[int(ev_rid)] = str(pl.get("source_status") or "")
+                elif ev_kind == "reclaimed":
+                    reclaim_reason_by_run[int(ev_rid)] = _clean_one_line(str(pl.get("reason") or ""), limit=140)
 
             m_ver = _VERIFY_CMD_LINE_RE.search(t.body or "")
             card_verify_cmd = m_ver.group(1).strip() if m_ver else ""
@@ -1757,7 +1897,9 @@ def diagnose_board(
                 dbp, sid = run_admit.get((t.id, rid), ("", ""))
                 tok = sess_tokens.get((dbp, sid), {"model": "", "in": 0, "out": 0, "cache_read": 0})
                 mod_name = str(tok.get("model") or "")
-                run_history.append({
+                is_rev = bool(rev_prof and prof == rev_prof)
+                reclaim_reason = reclaim_reason_by_run.get(rid, "") if outcome == "reclaimed" else ""
+                run_entry: dict[str, Any] = {
                     "id": rid,
                     "profile": prof,
                     "outcome": outcome or "active",
@@ -1766,8 +1908,13 @@ def diagnose_board(
                     "started_at": rd.get("started_at"),
                     "error": _clean_one_line(err_txt, limit=120) if err_txt else "",
                     "summary": _clean_one_line(str(rd.get("summary") or ""), limit=130),
-                })
+                }
+                if reclaim_reason:
+                    run_entry["reclaim_reason"] = reclaim_reason
+                run_history.append(run_entry)
                 if outcome == "reclaimed":
+                    if is_rev and "model_override" in reclaim_reason.lower():
+                        reviewer_override_reclaims.append(f"{label} run #{rid}")
                     continue
                 if outcome == "timed_out" or "iteration budget exhausted" in err_txt.lower():
                     timed_out_runs.append(f"{label} run #{rid} ({prof}): {err_txt or outcome}")
@@ -1780,14 +1927,16 @@ def diagnose_board(
                     selected_session_ids.add(sid)
                 mod_l = mod_name.lower()
 
-                is_rev = bool(rev_prof and prof == rev_prof)
                 # Detect worker self-review (non-reviewer profile claimed from review or returned changes_requested)
                 if rev_exists and not is_rev and (
                     outcome == "changes_requested" or claim_source_by_run.get(rid) == "review"
                 ):
                     self_reviews.append(f"{label} run #{rid} (profile={prof}, outcome={outcome or 'active'})")
 
-                v_cnt, pre_handoff = _inspect_session_verify_calls(dbp, sid, card_verify_cmd)
+                tel = _inspect_session_telemetry(dbp, sid, card_verify_cmd)
+                run_entry["telemetry"] = tel
+                v_cnt = int(tel["verify_calls"])
+                pre_handoff = bool(tel["pre_handoff_verify"])
 
                 if is_rev:
                     r_runs += 1
@@ -1901,11 +2050,21 @@ def diagnose_board(
         },
         {
             "name": "stray_model_override",
-            "status": "WARN" if stray_overrides else "OK",
+            "status": "WARN" if (stray_overrides or reviewer_override_reclaims) else "OK",
             "detail": (
-                "; ".join(stray_overrides[:4])
-                if stray_overrides
-                else "No stray model_override on review/done cards"
+                "; ".join(
+                    ([*stray_overrides[:3]] if stray_overrides else [])
+                    + (
+                        [
+                            f"{len(reviewer_override_reclaims)} reviewer override-reclaim(s) (Layer 1 handoff miss): "
+                            f"{', '.join(reviewer_override_reclaims[:5])}"
+                        ]
+                        if reviewer_override_reclaims
+                        else []
+                    )
+                )
+                if (stray_overrides or reviewer_override_reclaims)
+                else "No stray model_override on review/done cards or reviewer override-reclaims"
             ),
         },
         {
@@ -2041,9 +2200,30 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
                 lines.append("    Runs:")
                 for rh in d["runs"]:
                     m_part = f" [{rh['model']}]" if rh.get("model") else ""
+                    suffix = ""
+                    if rh.get("reclaim_reason"):
+                        suffix = f" | reason={rh['reclaim_reason']}"
+                    else:
+                        tel = rh.get("telemetry")
+                        if isinstance(tel, dict) and tel.get("turns", 0) > 0:
+                            ver_s = (
+                                f"{tel['verify_calls']}(x{tel['cross_card_verify']})"
+                                if tel.get("cross_card_verify")
+                                else str(tel["verify_calls"])
+                            )
+                            suffix = (
+                                f" | batch={tel['batched']}/{tel['turns']} "
+                                f"rf={tel['read_file']} sf={tel['search_files']} "
+                                f"insp={tel['shell_inspect']} test={tel['unit_tests']} "
+                                f"ver={ver_s} ec={tel['execute_code']}"
+                            )
                     lines.append(
-                        f"      #{rh['id']:<3} {rh['profile']:<20} {rh['outcome']:<17} {rh['min']:>5.1f}m{m_part}"
+                        f"      #{rh['id']:<3} {rh['profile']:<20} {rh['outcome']:<17} {rh['min']:>5.1f}m{m_part}{suffix}"
                     )
+                    tel = rh.get("telemetry")
+                    if isinstance(tel, dict) and tel.get("verify_cmds"):
+                        cmds_s = ", ".join(f"{cmd} (x{cnt})" for cmd, cnt in tel["verify_cmds"].items())
+                        lines.append(f"        ver_cmds: {cmds_s}")
 
     ea = report.get("error_audit") or {}
     scope_hdr = " (card-scoped)" if ea.get("scoped") else ""

@@ -1394,3 +1394,197 @@ def test_diagnose_board_card_ranges_checks_and_error_log_audit(fake_hermes_env, 
     cli.setup_parser(parser)
     args = parser.parse_args(["diagnose", "1-2"])
     assert cli.handle_cli(args) == 0
+
+
+def test_calling_mom_verbatim_review_redirect_clears_override_and_logs(fake_hermes_env, monkeypatch, tmp_path):
+    """Exact Calling Mom redirect ends with 'do not call kanban_complete again' — must NOT be ignored as verify-poll."""
+    import activity
+
+    verbatim_redirect = (
+        '{"error": "This card is marked for review. Your result was handed to the reviewer profile \'reviewer\' '
+        '(kanban_request_review). The card is now in review: do not call kanban_complete again, just end your turn."}'
+    )
+    assert activity._classify_tool_result(verbatim_redirect) == ("review_handoff", "")
+    assert activity._classify_tool_result(
+        '{"error": "verify running: `python3 scripts/verify64.py media`. Do not edit files. Call kanban_complete again; each call waits up to 180 s."}'
+    ) == ("ignore", "")
+    assert activity._classify_tool_result(
+        '{"error": "verify running: `python3 scripts/verify64.py media`. Do not edit files. Call kanban_request_review again; each call waits up to 180 s."}'
+    ) == ("ignore", "")
+
+    fake_hermes_env.config["calling_mom"] = {"reviewer_profile": "reviewer"}
+    fake_hermes_env.profiles.add("reviewer")
+    project_dir = tmp_path / "proj"
+    worktree_dir = tmp_path / "proj.worktrees" / "v64"
+    project_dir.mkdir()
+    worktree_dir.mkdir(parents=True)
+    conn, tid = _make_plan_card_for_log(
+        fake_hermes_env,
+        title="[plan:v1] [Task 26/38] 26 Queue [review]",
+        project_dir=project_dir,
+        worktree_dir=worktree_dir,
+        status="review",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
+    monkeypatch.setenv("HERMES_PROFILE", "coder")
+
+    activity.on_post_tool_call(
+        tool_name="kanban_complete",
+        args={"task_id": tid, "summary": "Committed 7c6a5ab"},
+        result=verbatim_redirect,
+        status="blocked",
+    )
+
+    task_after = fake_hermes_env.db.get_task(conn, tid)
+    assert task_after.model_override is None
+    assert task_after.assignee == "reviewer"
+    log_md = (project_dir / ".superpowers" / "logs" / "execution-log.md").read_text(encoding="utf-8")
+    assert "worker_finished [OK -> review]" in log_md
+    assert "Committed 7c6a5ab" in log_md
+
+
+def test_diagnose_board_run_telemetry_reclaim_reasons_and_verify_accuracy(fake_hermes_env, monkeypatch, tmp_path):
+    """diagnose_board reports per-run batch/tool/verify telemetry, reclaim reasons, and reviewer override-reclaims."""
+    import json
+    import sqlite3
+    from datetime import datetime as _dt
+    import _hermes
+    import activity
+
+    coder_dir = tmp_path / "profiles" / "coder"
+    rev_dir = tmp_path / "profiles" / "reviewer"
+    def_dir = tmp_path / "default"
+    for d in (coder_dir, rev_dir, def_dir):
+        (d / "logs").mkdir(parents=True)
+
+    def _make_db(path, sess_rows, msg_rows):
+        sc = sqlite3.connect(path)
+        sc.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, reasoning_tokens INTEGER)"
+        )
+        sc.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, tool_calls TEXT)")
+        sc.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)", sess_rows)
+        sc.executemany("INSERT INTO messages (session_id, role, tool_calls) VALUES (?, ?, ?)", msg_rows)
+        sc.commit()
+        sc.close()
+
+    sid_w = "local-aaaa11111111"
+    sid_r = "local-bbbb22222222"
+    coder_db = coder_dir / "state.db"
+    rev_db = rev_dir / "state.db"
+    _make_db(
+        coder_db,
+        [(sid_w, "deepseek-flash", 50000, 12000, 1000000, 0)],
+        [
+            # Turn 1: batched read_file + search_files (counts as batched)
+            (sid_w, "assistant", json.dumps([
+                {"function": {"name": "read_file", "arguments": '{"path": "a.py"}'}},
+                {"function": {"name": "search_files", "arguments": '{"pattern": "foo"}'}},
+            ])),
+            # Turn 2: grep mentioning scripts/verify64.py -> shell_inspect ONLY (NOT verify_calls, NOT pre_handoff!)
+            (sid_w, "assistant", json.dumps([
+                {"function": {"name": "terminal", "arguments": '{"command": "grep -n alpha scripts/verify64.py"}'}},
+            ])),
+            # Turn 3: direct pytest -> unit_tests
+            (sid_w, "assistant", json.dumps([
+                {"function": {"name": "terminal", "arguments": '{"command": "python3 -m pytest -q tests/test_a.py"}'}},
+            ])),
+            # Turn 4: actual verify command for THIS card (x1) + cross-card verify command (beta, x1)
+            (sid_w, "assistant", json.dumps([
+                {"function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py alpha --chromium-smoke"}'}},
+                {"function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py beta"}'}},
+            ])),
+            # Turn 5: targeted pytest then handoff -> NOT pre-handoff full verify
+            (sid_w, "assistant", json.dumps([
+                {"function": {"name": "terminal", "arguments": '{"command": "pytest -q tests/test_a.py"}'}},
+            ])),
+            (sid_w, "assistant", json.dumps([
+                {"function": {"name": "kanban_complete", "arguments": '{"summary": "ready"}'}},
+            ])),
+        ],
+    )
+    _make_db(
+        rev_db,
+        [(sid_r, "gpt-6.3-astra", 20000, 800, 100000, 0)],
+        [
+            (sid_r, "assistant", json.dumps([
+                {"function": {"name": "execute_code", "arguments": '{"code": "print(1)"}'}},
+            ])),
+        ],
+    )
+
+    monkeypatch.setattr(
+        _hermes,
+        "profile_dir",
+        lambda p=None: {"coder": coder_dir, "reviewer": rev_dir, "default": def_dir}.get(p or "coder", def_dir),
+    )
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(
+        _hermes,
+        "load_profile_config",
+        lambda p=None: {"model": {"provider": "openai-codex", "default": "gpt-6.3-astra"}} if p == "reviewer" else fake_hermes_env.config,
+    )
+    fake_hermes_env.config["model"] = {"provider": "deepseek", "default": "deepseek-flash"}
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on", "deepseek_offpeak_only": False}
+
+    conn = fake_hermes_env.db.connection()
+    conn.execute("DROP TABLE IF EXISTS task_runs")
+    conn.execute(
+        "CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT, outcome TEXT, error TEXT, summary TEXT, started_at REAL, ended_at REAL)"
+    )
+    t0 = _dt(2026, 12, 19, 4, 0, 0).timestamp()
+    cid = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 27/38] 27 Alpha [review]",
+        body="verify: python3 scripts/verify64.py alpha\n",
+        assignee="reviewer",
+    )
+    conn.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+    conn.execute(
+        "INSERT INTO task_runs VALUES (10, ?, 'coder', 'review_requested', NULL, 'ok', ?, ?)", (cid, t0, t0 + 600)
+    )
+    conn.execute(
+        "INSERT INTO task_runs VALUES (11, ?, 'reviewer', 'reclaimed', NULL, '', ?, ?)", (cid, t0 + 620, t0 + 632)
+    )
+    conn.execute(
+        "INSERT INTO task_runs VALUES (12, ?, 'reviewer', 'completed', NULL, 'ok', ?, ?)", (cid, t0 + 680, t0 + 920)
+    )
+    conn.commit()
+    fake_hermes_env.db._record_event(conn, cid, "owner_admitted", {"db": str(coder_db), "session_id": sid_w}, run_id=10)
+    fake_hermes_env.db._record_event(
+        conn,
+        cid,
+        "reclaimed",
+        {"reason": "Cleared worker model_override (gpt-6.3-astra) so independent reviewer runs on its own model"},
+        run_id=11,
+    )
+    fake_hermes_env.db._record_event(conn, cid, "owner_admitted", {"db": str(rev_db), "session_id": sid_r}, run_id=12)
+
+    rep = activity.diagnose_board(cards="27", board="default")
+    assert rep["ok"] is True
+    checks = {ch["name"]: ch for ch in rep["checks"]}
+    assert checks["calling_mom_verify_gate"]["status"] == "OK"
+    assert checks["stray_model_override"]["status"] == "WARN"
+    assert "Card 27 run #11" in checks["stray_model_override"]["detail"]
+
+    run10 = [r for r in rep["card_details"][0]["runs"] if r["id"] == 10][0]
+    tel10 = run10["telemetry"]
+    assert tel10["turns"] == 6
+    assert tel10["batched"] == 2
+    assert tel10["read_file"] == 1
+    assert tel10["search_files"] == 1
+    assert tel10["shell_inspect"] == 1
+    assert tel10["unit_tests"] == 2
+    assert tel10["verify_calls"] == 2
+    assert tel10["cross_card_verify"] == 1
+
+    txt = activity.format_diagnose_report(rep)
+    assert "batch=2/6 rf=1 sf=1 insp=1 test=2 ver=2(x1) ec=0" in txt
+    assert "ver_cmds:" in txt
+    assert "verify64.py alpha --chromium-smoke (x1)" in txt
+    assert "verify64.py beta (x1)" in txt
+    assert "reason=Cleared worker model_override (gpt-6.3-astra)" in txt
+    assert "batch=0/1 rf=0 sf=0 insp=0 test=0 ver=0 ec=1" in txt
