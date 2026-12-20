@@ -1816,3 +1816,70 @@ def test_diagnose_excludes_blocked_verify_calls_from_counts_and_pre_handoff(fake
     assert "verify64.py cutover (x2)" in txt
     assert "verify64.py cutover (x3)" not in txt
     assert "dawn" not in txt
+
+
+def test_diagnose_shows_block_reason_from_events_and_recent_comments_for_blocked_card(fake_hermes_env, monkeypatch, tmp_path):
+    """Real Hermes tasks lack a block_reason column; diagnose must pull the reason from task_events and show recent comments on blocked cards."""
+    from datetime import datetime as _dt
+    import _hermes
+    import activity
+
+    coder_dir = tmp_path / "profiles" / "coder"
+    rev_dir = tmp_path / "profiles" / "reviewer"
+    def_dir = tmp_path / "default"
+    for d in (coder_dir, rev_dir, def_dir):
+        (d / "logs").mkdir(parents=True)
+
+    monkeypatch.setattr(
+        _hermes,
+        "profile_dir",
+        lambda p=None: {"coder": coder_dir, "reviewer": rev_dir, "default": def_dir}.get(p or "coder", def_dir),
+    )
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(
+        _hermes,
+        "load_profile_config",
+        lambda p=None: {"model": {"provider": "openai-codex", "default": "gpt-6.3-astra"}} if p == "reviewer" else fake_hermes_env.config,
+    )
+    fake_hermes_env.config["model"] = {"provider": "deepseek", "default": "deepseek-flash"}
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on", "deepseek_offpeak_only": False}
+
+    conn = fake_hermes_env.db.connection()
+    conn.execute("DROP TABLE IF EXISTS task_runs")
+    conn.execute(
+        "CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT, outcome TEXT, error TEXT, summary TEXT, started_at REAL, ended_at REAL)"
+    )
+    t0 = _dt(2026, 12, 20, 1, 0, 0).timestamp()
+    cid = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 35/38] 35 Conservation report [ledgergate] [review]",
+        body="verify: python3 scripts/verify64.py ledgergate\n",
+        assignee="coder",
+    )
+    # Simulate real Hermes schema where tasks.block_reason is None and reason lives in task_events['blocked']
+    conn.execute("UPDATE tasks SET status='blocked', block_kind='needs_input', block_reason=NULL WHERE id=?", (cid,))
+    conn.execute("INSERT INTO task_runs VALUES (285, ?, 'reviewer', 'changes_requested', NULL, 'gap', ?, ?)", (cid, t0, t0 + 180))
+    conn.execute("INSERT INTO task_runs VALUES (286, ?, 'coder', 'blocked', NULL, 'needs input', ?, ?)", (cid, t0 + 200, t0 + 212))
+    conn.commit()
+    fake_hermes_env.db._record_event(
+        conn,
+        cid,
+        "blocked",
+        {"kind": "needs_input", "reason": "Failed code review 1 times after Mom escalation and advisory guidance. Human guidance required."},
+        run_id=286,
+    )
+    fake_hermes_env.db.add_comment(conn, cid, "reviewer", "Changes requested on abc123: Conservation sum misses held bonus row at ledger.py:420.")
+    fake_hermes_env.db.add_comment(conn, cid, "superpowers", "[superpowers/review-escalation:rev-9] Escalated execution model to Mom.")
+    fake_hermes_env.db.add_comment(conn, cid, "coder", "Question for human: should pending withdrawal holds count inside playable balance or separate bucket?")
+
+    rep = activity.diagnose_board(cards="35", board="default")
+    assert rep["ok"] is True
+    detail = rep["card_details"][0]
+    assert "Failed code review 1 times after Mom escalation" in (detail.get("block_reason") or "")
+    assert len(detail.get("recent_comments") or []) == 3
+
+    txt = activity.format_diagnose_report(rep)
+    assert "Block reason: Failed code review 1 times after Mom escalation" in txt
+    assert "Recent comments (blocked):" in txt
+    assert "Conservation sum misses held bonus row at ledger.py:420." in txt
+    assert "Question for human: should pending withdrawal holds count" in txt

@@ -2041,7 +2041,31 @@ def diagnose_board(
             # Collect current state + full run history when inspecting <=3 cards or active/blocked cards
             if (card_selector is not None and len(matched_tasks) <= 3) or t.status in {"blocked", "running", "review", "scheduled"}:
                 sched_until = getattr(t, "scheduled_until", None)
-                card_details.append({
+                block_reason = getattr(t, "block_reason", None)
+                recent_comments: list[dict[str, Any]] = []
+                if t.status == "blocked":
+                    if not block_reason:
+                        for ev in reversed(evs):
+                            if getattr(ev, "kind", "") == "blocked":
+                                r_txt = str((getattr(ev, "payload", None) or {}).get("reason") or "").strip()
+                                if r_txt:
+                                    block_reason = r_txt
+                                    break
+                    if not block_reason:
+                        block_reason = str(getattr(t, "last_failure_error", None) or "").strip() or None
+                    try:
+                        raw_comments = _hermes.list_comments(conn, t.id)
+                        for c in raw_comments[-3:]:
+                            c_body = (getattr(c, "body", None) or "").strip()
+                            if c_body:
+                                recent_comments.append({
+                                    "id": getattr(c, "id", None),
+                                    "author": str(getattr(c, "author", None) or "unknown"),
+                                    "body": c_body,
+                                })
+                    except Exception:
+                        recent_comments = []
+                card_entry: dict[str, Any] = {
                     "label": label,
                     "task_id": t.id,
                     "title": str(t.title or ""),
@@ -2050,10 +2074,13 @@ def diagnose_board(
                     "model_override": getattr(t, "model_override", None),
                     "provider_override": getattr(t, "provider_override", None),
                     "block_kind": getattr(t, "block_kind", None),
-                    "block_reason": getattr(t, "block_reason", None),
+                    "block_reason": block_reason,
                     "scheduled_until": _utc_iso(sched_until) if isinstance(sched_until, (int, float)) and sched_until > 0 else sched_until,
                     "runs": run_history,
-                })
+                }
+                if recent_comments:
+                    card_entry["recent_comments"] = recent_comments
+                card_details.append(card_entry)
 
     checks: list[dict[str, str]] = [
         {
@@ -2221,7 +2248,12 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
                 f"  {d['label']} ({d['task_id']}) | status={d['status']} | assignee={d.get('assignee') or 'none'} | model={mod_lbl}{extra_s}"
             )
             if d.get("block_reason"):
-                lines.append(f"    Block reason: {_clean_one_line(str(d['block_reason']), limit=180)}")
+                lines.append(f"    Block reason: {_clean_one_line(str(d['block_reason']), limit=400)}")
+            if d.get("recent_comments"):
+                lines.append("    Recent comments (blocked):")
+                for c in d["recent_comments"]:
+                    cid_lbl = f"c#{c['id']} " if c.get("id") is not None else ""
+                    lines.append(f"      - {cid_lbl}[{c['author']}]: {c['body']}")
             if d.get("runs"):
                 lines.append("    Runs:")
                 for rh in d["runs"]:
