@@ -1616,6 +1616,7 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
         "unit_tests": 0,
         "execute_code": 0,
         "verify_calls": 0,
+        "blocked_verify_calls": 0,
         "cross_card_verify": 0,
         "verify_cmds": {},
         "pre_handoff_verify": False,
@@ -1625,6 +1626,7 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
     p = Path(db_path)
     if not p.is_file():
         return empty
+    blocked_call_ids: set[str] = set()
     try:
         conn = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
         try:
@@ -1632,6 +1634,15 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
                 "SELECT tool_calls FROM messages WHERE session_id=? AND role='assistant' AND tool_calls IS NOT NULL ORDER BY id",
                 (sid,),
             ).fetchall()
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "tool_call_id" in cols and "content" in cols:
+                for (tcid,) in conn.execute(
+                    "SELECT tool_call_id FROM messages WHERE session_id=? AND role='tool' "
+                    "AND tool_call_id IS NOT NULL AND content LIKE '%Blocked by Superpowers verify%'",
+                    (sid,),
+                ).fetchall():
+                    if tcid:
+                        blocked_call_ids.add(str(tcid))
         finally:
             conn.close()
     except Exception:
@@ -1639,7 +1650,7 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
 
     norm_verify = " ".join(card_verify_cmd.strip().split())
     card_script, card_target = _extract_verify_signature(norm_verify)
-    turns = batched = rf = sf = insp = unit_tests = ec = v_calls = cross_v = 0
+    turns = batched = rf = sf = insp = unit_tests = ec = v_calls = blocked_v = cross_v = 0
     verify_cmds: dict[str, int] = {}
     last_terminal_was_full = False
     pre_handoff = False
@@ -1660,6 +1671,7 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
             fn = tc.get("function") if isinstance(tc.get("function"), dict) else None
             name = (fn.get("name") if isinstance(fn, dict) else tc.get("name")) or ""
             raw_args = (fn.get("arguments") if isinstance(fn, dict) else tc.get("arguments")) or ""
+            tc_id = str(tc.get("id") or tc.get("call_id") or "")
             if name == "read_file":
                 rf += 1
             elif name == "search_files":
@@ -1674,6 +1686,10 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
                     hit = _match_verify_segment(seg, norm_verify, card_script, card_target)
                     if hit is not None:
                         matched_here.append(hit)
+                if tc_id and tc_id in blocked_call_ids:
+                    if matched_here:
+                        blocked_v += len(matched_here)
+                    continue
                 if matched_here:
                     for lbl, is_cross in matched_here:
                         v_calls += 1
@@ -1702,6 +1718,7 @@ def _inspect_session_telemetry(db_path: str, sid: str, card_verify_cmd: str) -> 
         "unit_tests": unit_tests,
         "execute_code": ec,
         "verify_calls": v_calls,
+        "blocked_verify_calls": blocked_v,
         "cross_card_verify": cross_v,
         "verify_cmds": verify_cmds,
         "pre_handoff_verify": pre_handoff,
@@ -2215,11 +2232,12 @@ def format_diagnose_report(report: dict[str, Any]) -> str:
                     else:
                         tel = rh.get("telemetry")
                         if isinstance(tel, dict) and tel.get("turns", 0) > 0:
-                            ver_s = (
-                                f"{tel['verify_calls']}(x{tel['cross_card_verify']})"
-                                if tel.get("cross_card_verify")
-                                else str(tel["verify_calls"])
-                            )
+                            ver_tags: list[str] = []
+                            if tel.get("cross_card_verify"):
+                                ver_tags.append(f"x{tel['cross_card_verify']}")
+                            if tel.get("blocked_verify_calls"):
+                                ver_tags.append(f"{tel['blocked_verify_calls']}blk")
+                            ver_s = f"{tel['verify_calls']}({','.join(ver_tags)})" if ver_tags else str(tel["verify_calls"])
                             suffix = (
                                 f" | batch={tel['batched']}/{tel['turns']} "
                                 f"rf={tel['read_file']} sf={tel['search_files']} "

@@ -1715,3 +1715,104 @@ def test_diagnose_classifies_benign_probe_errors_while_keeping_real_errors_actio
     assert activity._classify_error_log_line(
         "2026-12-19 09:51:16,810 WARNING plugins.memory: Memory provider 'mnemosyne' is turned off"
     ) == ("other_warning", True)
+
+
+def test_diagnose_excludes_blocked_verify_calls_from_counts_and_pre_handoff(fake_hermes_env, monkeypatch, tmp_path):
+    """diagnose telemetry excludes pre_tool_call-blocked verify calls from executed counts, ver_cmds, and pre_handoff."""
+    import json
+    import sqlite3
+    from datetime import datetime as _dt
+    import _hermes
+    import activity
+
+    coder_dir = tmp_path / "profiles" / "coder"
+    rev_dir = tmp_path / "profiles" / "reviewer"
+    def_dir = tmp_path / "default"
+    for d in (coder_dir, rev_dir, def_dir):
+        (d / "logs").mkdir(parents=True)
+
+    sid_w = "local-cccc33333333"
+    coder_db = coder_dir / "state.db"
+    sc = sqlite3.connect(coder_db)
+    sc.execute(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, reasoning_tokens INTEGER)"
+    )
+    sc.execute(
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, tool_calls TEXT, tool_call_id TEXT, content TEXT)"
+    )
+    sc.execute("INSERT INTO sessions VALUES (?, 'deepseek-flash', 40000, 10000, 500000, 0)", (sid_w,))
+    msg_rows = [
+        # Executed #1 (same-card)
+        (sid_w, "assistant", json.dumps([{"id": "c1", "function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py cutover"}'}}]), None, None),
+        (sid_w, "tool", None, "c1", '{"output": "EXIT:1"}'),
+        # Executed #2 (same-card)
+        (sid_w, "assistant", json.dumps([{"call_id": "c2", "function": {"name": "terminal", "arguments": '{"command": "timeout 600 python3 scripts/verify64.py cutover"}'}}]), None, None),
+        (sid_w, "tool", None, "c2", '{"output": "EXIT:1"}'),
+        # Targeted unit test after verify #2 resets pre_handoff tracking
+        (sid_w, "assistant", json.dumps([{"id": "c2b", "function": {"name": "terminal", "arguments": '{"command": "python3 -m pytest -q tests/test_cutover.py"}'}}]), None, None),
+        (sid_w, "tool", None, "c2b", '{"output": "1 passed"}'),
+        # Blocked cross-card call -> must NOT increment cross_card_verify or verify_calls
+        (sid_w, "assistant", json.dumps([{"id": "c3", "function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py dawn"}'}}]), None, None),
+        (sid_w, "tool", None, "c3", '{"error": "Blocked by Superpowers verify scope guard: this card\'s verify target is `cutover`"}'),
+        # Blocked cap call right before handoff -> must NOT increment verify_calls or pre_handoff_verify
+        (sid_w, "assistant", json.dumps([{"id": "c4", "function": {"name": "terminal", "arguments": '{"command": "python3 scripts/verify64.py cutover"}'}}]), None, None),
+        (sid_w, "tool", None, "c4", '{"error": "Blocked by Superpowers verify cap: this worker session already ran the card\'s `verify:` harness 2/2 times"}'),
+        # Handoff right after blocked verify
+        (sid_w, "assistant", json.dumps([{"id": "c5", "function": {"name": "kanban_complete", "arguments": '{"summary": "done"}'}}]), None, None),
+        (sid_w, "tool", None, "c5", '{"ok": true}'),
+    ]
+    sc.executemany(
+        "INSERT INTO messages (session_id, role, tool_calls, tool_call_id, content) VALUES (?, ?, ?, ?, ?)",
+        msg_rows,
+    )
+    sc.commit()
+    sc.close()
+
+    monkeypatch.setattr(
+        _hermes,
+        "profile_dir",
+        lambda p=None: {"coder": coder_dir, "reviewer": rev_dir, "default": def_dir}.get(p or "coder", def_dir),
+    )
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "coder")
+    monkeypatch.setattr(
+        _hermes,
+        "load_profile_config",
+        lambda p=None: {"model": {"provider": "openai-codex", "default": "gpt-6.3-astra"}} if p == "reviewer" else fake_hermes_env.config,
+    )
+    fake_hermes_env.config["model"] = {"provider": "deepseek", "default": "deepseek-flash"}
+    fake_hermes_env.config["superpowers"] = {"calling_mom_verify_gate": "on", "deepseek_offpeak_only": False}
+
+    conn = fake_hermes_env.db.connection()
+    conn.execute("DROP TABLE IF EXISTS task_runs")
+    conn.execute(
+        "CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT, outcome TEXT, error TEXT, summary TEXT, started_at REAL, ended_at REAL)"
+    )
+    t0 = _dt(2026, 12, 19, 17, 0, 0).timestamp()
+    cid = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v1] [Task 34/38] 34 Cutover [review]",
+        body="verify: python3 scripts/verify64.py cutover\n",
+        assignee="reviewer",
+    )
+    conn.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+    conn.execute("INSERT INTO task_runs VALUES (268, ?, 'coder', 'review_requested', NULL, 'ok', ?, ?)", (cid, t0, t0 + 600))
+    conn.commit()
+    fake_hermes_env.db._record_event(conn, cid, "owner_admitted", {"db": str(coder_db), "session_id": sid_w}, run_id=268)
+
+    rep = activity.diagnose_board(cards="34", board="default")
+    assert rep["ok"] is True
+    checks = {ch["name"]: ch for ch in rep["checks"]}
+    assert checks["calling_mom_verify_gate"]["status"] == "OK"
+
+    tel = rep["card_details"][0]["runs"][0]["telemetry"]
+    assert tel["verify_calls"] == 2
+    assert tel["blocked_verify_calls"] == 2
+    assert tel["cross_card_verify"] == 0
+    assert tel["verify_cmds"] == {"verify64.py cutover": 2}
+    assert tel["pre_handoff_verify"] is False
+
+    txt = activity.format_diagnose_report(rep)
+    assert "ver=2(2blk)" in txt
+    assert "verify64.py cutover (x2)" in txt
+    assert "verify64.py cutover (x3)" not in txt
+    assert "dawn" not in txt
