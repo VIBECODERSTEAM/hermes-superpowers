@@ -1883,3 +1883,151 @@ def test_diagnose_shows_block_reason_from_events_and_recent_comments_for_blocked
     assert "Recent comments (blocked):" in txt
     assert "Conservation sum misses held bonus row at ledger.py:420." in txt
     assert "Question for human: should pending withdrawal holds count" in txt
+
+
+def test_reviewer_pre_llm_preserves_model_override_for_crit_in_title(fake_hermes_env, monkeypatch):
+    import escalation
+
+    fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[crit]"}}
+    fake_hermes_env.config["calling_mom"].pop("marker", None)
+    conn, tid = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Final Review] Whole-branch spec & quality review [crit] [review]",
+        body="Full review",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
+    conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+
+    verdict = escalation.check_reviewer_pre_llm(task_id=tid, board="default")
+    assert verdict is None
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "gpt-6.3-astra"
+    assert task.status == "running"
+    assert not any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid))
+
+
+def test_reviewer_pre_llm_preserves_model_override_for_crit_in_body(fake_hermes_env, monkeypatch):
+    import escalation
+
+    fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[crit]"}}
+    conn, tid = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Final Review] Whole-branch review [review]",
+        body="Requires deep audit [crit]",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
+    conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+
+    verdict = escalation.check_reviewer_pre_llm(task_id=tid, board="default")
+    assert verdict is None
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "gpt-6.3-astra"
+    assert task.status == "running"
+    assert not any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid))
+
+
+def test_reviewer_pre_llm_preserves_model_override_for_mixed_case_crit(fake_hermes_env, monkeypatch):
+    import escalation
+
+    fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[crit]"}}
+    conn, tid = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Final Review] Security audit [CRIT] [review]",
+        body="Audit",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
+    conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+
+    verdict = escalation.check_reviewer_pre_llm(task_id=tid, board="default")
+    assert verdict is None
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "gpt-6.3-astra"
+    assert task.status == "running"
+    assert not any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid))
+
+
+def test_reviewer_pre_llm_clears_and_reclaims_unmarked_review_card(fake_hermes_env, monkeypatch):
+    import escalation
+
+    fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[crit]"}}
+    conn, tid = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Task 10/38] Normal review [review]",
+        body="Normal card without critical marker",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.1-terra", provider="openai-codex")
+    conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+
+    verdict = escalation.check_reviewer_pre_llm(task_id=tid, board="default")
+    assert isinstance(verdict, dict)
+    assert verdict.get("action") == "block"
+    assert "Cleared" in verdict.get("message", "") or "cleared" in verdict.get("message", "")
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override is None
+    assert task.status == "ready"
+    assert any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid))
+
+
+def test_reviewer_pre_llm_honors_custom_default_profile_marker(fake_hermes_env, monkeypatch):
+    import escalation
+
+    fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[escalate]"}}
+    # Reviewer profile intentionally does not have calling_mom.marker set (or has a different one)
+    fake_hermes_env.config["calling_mom"]["marker"] = "[crit]"
+    conn, tid_esc = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Final Review] Custom marker [ESCALATE] [review]",
+        body="Uses custom marker",
+    )
+    _, tid_crit = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Final Review] Default marker [crit] [review]",
+        body="Should NOT match custom marker",
+    )
+    for tid in (tid_esc, tid_crit):
+        fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
+        conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+
+    # Custom marker preserved
+    assert escalation.check_reviewer_pre_llm(task_id=tid_esc, board="default") is None
+    assert fake_hermes_env.db.get_task(conn, tid_esc).model_override == "gpt-6.3-astra"
+    assert fake_hermes_env.db.get_task(conn, tid_esc).status == "running"
+
+    # [crit] card without custom marker cleared & reclaimed
+    verdict_crit = escalation.check_reviewer_pre_llm(task_id=tid_crit, board="default")
+    assert isinstance(verdict_crit, dict)
+    assert verdict_crit.get("action") == "block"
+    assert fake_hermes_env.db.get_task(conn, tid_crit).model_override is None
+    assert fake_hermes_env.db.get_task(conn, tid_crit).status == "ready"
+
+
+def test_reviewer_pre_llm_falls_back_to_crit_when_default_config_missing_marker(fake_hermes_env, monkeypatch):
+    import escalation
+
+    fake_hermes_env.profile_configs["default"] = {}
+    conn, tid = _create_impl_card(
+        fake_hermes_env,
+        title="[plan:v64] [Final Review] Fallback test [crit] [review]",
+        body="No marker in default config",
+    )
+    fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
+    conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+
+    verdict = escalation.check_reviewer_pre_llm(task_id=tid, board="default")
+    assert verdict is None
+    task = fake_hermes_env.db.get_task(conn, tid)
+    assert task.model_override == "gpt-6.3-astra"
+    assert task.status == "running"
+    assert not any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid))

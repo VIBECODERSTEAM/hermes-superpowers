@@ -565,12 +565,35 @@ def restore_worker_model_override_after_review(conn: Any, task_id: str) -> bool:
     return _hermes.set_model_override(conn, task_id, str(prev_model), provider=prev_provider)
 
 
+def _crit_marker_from_default_profile() -> str:
+    """Read ``calling_mom.marker`` from the default dispatcher profile config, defaulting to ``"[crit]"``."""
+    try:
+        default_cfg = _hermes.load_profile_config("default")
+    except Exception:
+        default_cfg = {}
+    cm = default_cfg.get("calling_mom") if isinstance(default_cfg, dict) else None
+    marker = cm.get("marker") if isinstance(cm, dict) else None
+    return str(marker).strip() if isinstance(marker, str) and marker.strip() else "[crit]"
+
+
+def _has_crit_marker(task: Any) -> bool:
+    """Return True if task title or body contains the dispatcher's ``calling_mom.marker`` (case-insensitive)."""
+    marker = _crit_marker_from_default_profile().lower()
+    haystack = f"{getattr(task, 'title', '') or ''}\n{getattr(task, 'body', '') or ''}".lower()
+    return marker in haystack
+
+
 def check_reviewer_pre_llm(
     *,
     task_id: str,
     board: str | None = None,
 ) -> dict[str, str] | None:
-    """Ensure the independent reviewer always runs on its own profile model, never a card's worker model_override."""
+    """Ensure the independent reviewer always runs on its own profile model, never a card's worker model_override.
+
+    Preserves an existing ``model_override`` when the card carries the default dispatcher
+    profile's ``calling_mom.marker`` (default ``"[crit]"``), matching ``calling-mom``'s
+    intentional critical-card pinning on ``on_claimed``.
+    """
     if not task_id or not _hermes.has_kanban_db():
         return None
     try:
@@ -590,6 +613,8 @@ def check_reviewer_pre_llm(
             if redirect is not None:
                 return redirect
             if not getattr(task, "model_override", None):
+                return None
+            if _has_crit_marker(task):
                 return None
             old_mod = task.model_override
             _hermes.set_model_override(conn, task_id, None)
