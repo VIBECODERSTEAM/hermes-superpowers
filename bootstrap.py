@@ -184,6 +184,7 @@ def _build_reviewer_bootstrap(skills_dir: str) -> str:
         "4. **Verdict (Same Card):**",
         "   - **Approved (0 Critical, 0 Important):** Call `kanban_complete` with reviewed `HEAD` SHA and concise summary.",
         "   - **Changes Required:** Call `kanban_request_changes` starting with reviewed `HEAD` SHA, exact `file:line` findings, and concrete fixes.",
+        "   - **`[Final Review]` Audit-Only Gate:** On blockers, post complete `file:line` findings and reproduction in `kanban_comment`, then call `kanban_block(kind='needs_input')` with a one-line summary for human decision instead of `kanban_request_changes`; approve only via `kanban_complete` with reviewed `HEAD` SHA when zero blockers remain.",
         "5. **Runtime:** Run foreground commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook).",
         "</EXTREMELY_IMPORTANT>",
     ])

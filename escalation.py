@@ -565,6 +565,123 @@ def restore_worker_model_override_after_review(conn: Any, task_id: str) -> bool:
     return _hermes.set_model_override(conn, task_id, str(prev_model), provider=prev_provider)
 
 
+def _is_final_review_card(task: Any) -> bool:
+    """Return True if task title or body contains the literal ``[Final Review]`` marker (case-insensitive)."""
+    if task is None:
+        return False
+    haystack = f"{getattr(task, 'title', '') or ''}\n{getattr(task, 'body', '') or ''}".lower()
+    return "[final review]" in haystack
+
+
+def _is_plugin_enabled_in_config(cfg: Any, slug: str) -> bool:
+    """Return True when ``plugins.enabled`` contains ``slug`` and ``plugins.disabled`` does not."""
+    if not isinstance(cfg, dict):
+        return False
+    plugins = cfg.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    enabled = plugins.get("enabled")
+    disabled = plugins.get("disabled")
+    enabled_set = (
+        {str(x).strip().lower() for x in enabled if str(x).strip()}
+        if isinstance(enabled, (list, tuple, set))
+        else set()
+    )
+    disabled_set = (
+        {str(x).strip().lower() for x in disabled if str(x).strip()}
+        if isinstance(disabled, (list, tuple, set))
+        else set()
+    )
+    target = slug.strip().lower()
+    return target in enabled_set and target not in disabled_set
+
+
+def _check_final_review_worker_guards(
+    ctx: Any,
+    conn: Any,
+    task: Any,
+    *,
+    routes: dict[str, Any],
+    current_profile: str,
+) -> dict[str, str] | None:
+    """Zero-token worker-side guards for audit-only ``[Final Review]`` cards.
+
+    1. Blocks immediately if the card was returned after review (a ``changes_requested`` event
+       newer than the latest ``review_requested`` event) so the implementer never re-audits in a loop.
+    2. Verifies that the ``superpowers`` plugin is installed and enabled in the configured reviewer
+       profile so the reviewer-side ``kanban_request_changes`` guard is active.
+    """
+    reviewer = str(routes.get("reviewer_profile") or "").strip()
+    if reviewer and current_profile == reviewer:
+        return None
+    if not _is_final_review_card(task):
+        return None
+    try:
+        events = _hermes.list_events(conn, task.id)
+        latest_review_req_id = max(
+            (int(getattr(ev, "id", 0) or 0) for ev in events if getattr(ev, "kind", None) == "review_requested"),
+            default=0,
+        )
+        later_changes = [
+            ev
+            for ev in events
+            if getattr(ev, "kind", None) == "changes_requested"
+            and int(getattr(ev, "id", 0) or 0) > latest_review_req_id
+        ]
+        if later_changes:
+            payload = getattr(later_changes[-1], "payload", None) or {}
+            findings = str(payload.get("reason") or payload.get("summary") or "").strip()
+            note = "Audit-only [Final Review] card: remediation is a separate patch card; unblock only after the patch card lands."
+            reason = f"{findings}\n{note}" if findings else note
+            if getattr(task, "status", None) != "blocked":
+                _hermes.block_card(conn, task.id, kind="needs_input", reason=reason)
+            marker = "[superpowers/final-review-return]"
+            comments = _hermes.list_comments(conn, task.id)
+            if not any(marker in str(getattr(c, "body", "") or "") for c in comments):
+                _hermes.add_comment(
+                    conn,
+                    task.id,
+                    author="superpowers",
+                    body=f"{marker} {reason}",
+                    ctx=ctx,
+                    prefer_public_tool=False,
+                )
+            return {
+                "action": "block",
+                "message": f"Blocked by Superpowers: {note}",
+            }
+
+        active = False
+        if reviewer:
+            installed = _hermes.plugin_installed("superpowers", profile=reviewer)
+            rev_cfg = _hermes.load_profile_config(reviewer)
+            active = bool(installed and _is_plugin_enabled_in_config(rev_cfg, "superpowers"))
+        if not active:
+            msg = (
+                f"Superpowers plugin is not enabled in reviewer profile '{reviewer}'; "
+                "the reviewer-side [Final Review] return guard is inactive. "
+                "Enable superpowers in that profile's plugins.enabled, install the current "
+                "plugin revision there, then unblock this card."
+            )
+            if getattr(task, "status", None) != "blocked":
+                _hermes.block_card(conn, task.id, kind="needs_input", reason=msg)
+            guard_marker = "[superpowers/final-review-guard]"
+            comments = _hermes.list_comments(conn, task.id)
+            if not any(guard_marker in str(getattr(c, "body", "") or "") for c in comments):
+                _hermes.add_comment(
+                    conn,
+                    task.id,
+                    author="superpowers",
+                    body=f"{guard_marker} {msg}",
+                    ctx=ctx,
+                    prefer_public_tool=False,
+                )
+            return {"action": "block", "message": msg}
+    except Exception as exc:  # pragma: no cover - hook must fail open
+        logger.warning("superpowers: final-review worker guard failed for %s: %s", getattr(task, "id", "?"), exc)
+    return None
+
+
 def _crit_marker_from_default_profile() -> str:
     """Read ``calling_mom.marker`` from the default dispatcher profile config, defaulting to ``"[crit]"``."""
     try:
@@ -668,6 +785,15 @@ def check_worker_pre_llm(
                 )
                 if redirect is not None:
                     return redirect
+                fr_veto = _check_final_review_worker_guards(
+                    ctx,
+                    conn,
+                    task,
+                    routes=routes,
+                    current_profile=cur_prof,
+                )
+                if fr_veto is not None:
+                    return fr_veto
             res = process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
             action = res.get("action")
             if action == "escalated_to_mom":
@@ -824,8 +950,7 @@ def _check_worker_verify_guard(
             task = _hermes.get_task(conn, task_id)
         if task is None:
             return None
-        title_l = (getattr(task, "title", "") or "").lower()
-        if "[final review]" in title_l or getattr(task, "status", None) == "review":
+        if _is_final_review_card(task) or getattr(task, "status", None) == "review":
             return None
 
         m_ver = activity._VERIFY_CMD_LINE_RE.search(getattr(task, "body", "") or "")
@@ -903,6 +1028,26 @@ def on_pre_tool(
                 ),
             }
     task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+
+    if tool_name == "kanban_request_changes" and task_id and _hermes.has_kanban_db():
+        try:
+            board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
+            with _hermes.connect_board(board) as conn:
+                task = _hermes.get_task(conn, task_id)
+            if _is_final_review_card(task):
+                return {
+                    "action": "block",
+                    "message": (
+                        "Blocked by Superpowers: [Final Review] is an audit-only gate card and is not "
+                        "returned to the implementer for rework. Post your complete findings (file:line + "
+                        "reproduction) in a kanban_comment, then call kanban_block(kind='needs_input') with "
+                        "a one-line summary so the card parks for a human decision. Approve with "
+                        "kanban_complete only when there are no blockers."
+                    ),
+                }
+        except Exception as exc:  # pragma: no cover - hook must fail open
+            logger.warning("superpowers: final-review request_changes guard failed for %s: %s", task_id, exc)
+        return None
 
     if tool_name == "terminal" and isinstance(args, dict):
         cmd_str = str(args.get("command") or "")

@@ -75,6 +75,8 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert rev_res is not None
     assert "Kanban Code Reviewer" in rev_res["context"]
     assert "kanban_request_changes" in rev_res["context"]
+    assert "kanban_block(kind='needs_input')" in rev_res["context"]
+    assert "kanban_comment" in rev_res["context"]
     assert "<prev_sha>..HEAD" not in rev_res["context"]
     assert "full card commits" in rev_res["context"].lower()
     assert "callers" in rev_res["context"].lower()
