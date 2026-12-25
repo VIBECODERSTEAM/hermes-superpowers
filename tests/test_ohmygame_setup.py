@@ -701,7 +701,7 @@ def test_bare_setup_has_no_explicit_flags_so_interactive_wizard_runs():
     assert cli._has_explicit_flags(flagged) is True
 
 
-def test_interactive_setup_autodetect_missing_omg_and_offers_bash_install(
+def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
     fake_hermes_env, monkeypatch, tmp_path
 ):
     import cli
@@ -714,27 +714,43 @@ def test_interactive_setup_autodetect_missing_omg_and_offers_bash_install(
     fake_bash = tmp_path / "bash"
     fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
 
-    monkeypatch.setattr(
-        ohmygame_env,
-        "probe_ohmygame_environment",
-        lambda _cfg: {
-            "cli_found": False,
-            "cli_path": None,
-            "cli_version": "",
-            "shell_found": False,
-            "shell_path": None,
-            "shell_path_setting": "",
-            "shell_path_setting_source": "",
-            "shell_path_setting_valid": False,
-            "engine_running": False,
-            "engine_port": 0,
-            "devices": [],
-            "providers": [],
-            "models": {"image": [], "video": [], "3d": [], "audio": []},
-            "plugins": [],
-            "account": {"signed_in": False},
-        },
+    missing_probe = {
+        "cli_found": False,
+        "cli_path": None,
+        "cli_version": "",
+        "shell_found": False,
+        "shell_path": None,
+        "shell_path_setting": "",
+        "shell_path_setting_source": "",
+        "shell_path_setting_valid": False,
+        "engine_running": False,
+        "engine_port": 0,
+        "devices": [],
+        "providers": [],
+        "models": {"image": [], "video": [], "3d": [], "audio": []},
+        "plugins": [],
+        "account": {"signed_in": False},
+    }
+    found_probe = dict(missing_probe, cli_found=True, cli_path="/usr/local/bin/omg", cli_version="0.5.0")
+
+    # Case 1: User selects "2" -> deactivates OhMyGame and exits immediately
+    monkeypatch.setattr(ohmygame_env, "probe_ohmygame_environment", lambda _cfg: missing_probe)
+    spoken_exit: list[str] = []
+    res_exit = cli._run_ohmygame_setup_interactive(
+        {"plugins": ["godot"]},
+        ask=lambda _p="": "2",
+        say=spoken_exit.append,
     )
+    assert res_exit["enabled"] is False
+    assert res_exit["plugins"] == ["godot"]
+    exit_out = "\n".join(spoken_exit)
+    assert "https://www.ohmygame.ai/docs" in exit_out
+    assert "Check again" in exit_out
+    assert "Deactivate OhMyGame" in exit_out
+
+    # Case 2: User selects "1" (Check again) -> omg is now found, proceeds to bash install + shellPath
+    probe_seq = iter([missing_probe, found_probe])
+    monkeypatch.setattr(ohmygame_env, "probe_ohmygame_environment", lambda _cfg: next(probe_seq))
     monkeypatch.setattr(ohmygame_env, "find_shell_path", lambda _p="": None)
 
     installed_calls: list[bool] = []
@@ -745,15 +761,15 @@ def test_interactive_setup_autodetect_missing_omg_and_offers_bash_install(
     )
 
     spoken: list[str] = []
-    # 2A: skip manual omg path (""), install bash ("y"), write shellPath ("y"), default_classification ("ask")
+    # 2A: check omg again ("1"), install bash ("y"), write shellPath ("y"), default_classification ("ask")
     # 2B: lan (""), port ("0")
-    # 2C: skip all 5 known gateways ("n" each), add manual ("n")
+    # 2C: add manual provider ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
-        "", "y", "y", "ask",
+        "1", "y", "y", "ask",
         "", "0",
-        "n", "n", "n", "n", "n", "n",
+        "n",
         "", "", "", "", "",
         "",
     ])
@@ -762,6 +778,7 @@ def test_interactive_setup_autodetect_missing_omg_and_offers_bash_install(
     assert installed_calls == [True]
     out = "\n".join(spoken)
     assert "https://www.ohmygame.ai/docs" in out
+    assert "Detected omg: /usr/local/bin/omg" in out
     assert "Installed bash" in out
     settings_file = tmp_path / ".pi" / "agent" / "settings.json"
     assert json.loads(settings_file.read_text(encoding="utf-8"))["shellPath"] == str(fake_bash)

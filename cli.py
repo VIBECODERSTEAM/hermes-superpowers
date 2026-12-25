@@ -554,23 +554,24 @@ def _run_ohmygame_setup_interactive(
 
     say("\n--- OhMyGame Design Stage Setup (Built-in OhMyGame Agent) ---")
 
-    # Stage 2A: Auto-detect CLI & shell first; offer install / custom path only when missing
+    # Stage 2A: Auto-detect CLI & shell first; if omg is missing, show docs link + check again / deactivate menu
     probe = ohmygame_env.probe_ohmygame_environment(omg)
-    if probe.get("cli_found"):
-        ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
-        say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
-    else:
-        say(f"  [WARN] OhMyGame CLI (`omg`) was not found on this machine.")
+    while not probe.get("cli_found"):
+        say("  [WARN] OhMyGame CLI (`omg`) was not found on this machine.")
         say(f"         Install guide: {ohmygame_env.OHMYGAME_DOCS_URL}")
-        manual_omg = _safe_ask(ask, "  Custom path to `omg` if installed elsewhere (Enter to skip): ").strip()
-        if manual_omg:
-            omg["cli_path"] = manual_omg
+        say("  1) Check again (after installing `omg`)")
+        say("  2) Deactivate OhMyGame and exit setup")
+        choice = _safe_ask(ask, "  Select option [1/2]: ").strip() or "1"
+        if choice == "2":
+            omg["enabled"] = False
+            say("  [INFO] OhMyGame stage deactivated; exiting setup.")
+            return omg
+        if choice == "1":
             probe = ohmygame_env.probe_ohmygame_environment(omg)
-            if probe.get("cli_found"):
-                ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
-                say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
-            else:
-                say(f"  [WARN] `omg` not found at `{manual_omg}` (continuing so config can be saved).")
+            continue
+        say("  Please enter 1 or 2.")
+    ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
+    say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
 
     resolved_shell = probe.get("shell_path") if probe.get("shell_found") else ohmygame_env.find_shell_path(omg["shell_path"])
     if resolved_shell:
