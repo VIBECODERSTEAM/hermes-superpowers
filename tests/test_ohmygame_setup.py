@@ -407,7 +407,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Prompt sequence:
     # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
     # Stage 2 opt-in: "y"
-    # 2A: cli_path (""), shell_path (""), write shellPath to settings.json ("n"), default_classification ("designed")
+    # 2A (both omg & bash auto-detected — no path prompts!): write shellPath to settings.json ("n"), default_classification ("designed")
     # 2B: lan_address ("hermes-lan.local"), browser_port ("4321")
     # 2C Provider google-gemini: enable ("y"), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro"), configure key now ("y")
     # 2C Gateway openrouter: enable ("y"), enabled_models ("openai/gpt-image-1"), configure key now ("y")
@@ -417,7 +417,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     answers = iter([
         "1", "1", "", "", "", "",
         "y",
-        "", "", "n", "designed",
+        "n", "designed",
         "hermes-lan.local", "4321",
         "y", "gemini-nano-banana-2.1,gemini-2.5-pro", "y",
         "y", "openai/gpt-image-1", "y",
@@ -699,4 +699,70 @@ def test_bare_setup_has_no_explicit_flags_so_interactive_wizard_runs():
 
     flagged = parser.parse_args(["setup", "--ohmygame-write-shell-path"])
     assert cli._has_explicit_flags(flagged) is True
+
+
+def test_interactive_setup_autodetect_missing_omg_and_offers_bash_install(
+    fake_hermes_env, monkeypatch, tmp_path
+):
+    import cli
+    import ohmygame_env
+
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": False,
+            "cli_path": None,
+            "cli_version": "",
+            "shell_found": False,
+            "shell_path": None,
+            "shell_path_setting": "",
+            "shell_path_setting_source": "",
+            "shell_path_setting_valid": False,
+            "engine_running": False,
+            "engine_port": 0,
+            "devices": [],
+            "providers": [],
+            "models": {"image": [], "video": [], "3d": [], "audio": []},
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+    monkeypatch.setattr(ohmygame_env, "find_shell_path", lambda _p="": None)
+
+    installed_calls: list[bool] = []
+    monkeypatch.setattr(
+        ohmygame_env,
+        "install_bash_linux",
+        lambda: (installed_calls.append(True) or {"ok": True, "shell_path": str(fake_bash)}),
+    )
+
+    spoken: list[str] = []
+    # 2A: skip manual omg path (""), install bash ("y"), write shellPath ("y"), default_classification ("ask")
+    # 2B: lan (""), port ("0")
+    # 2C: skip all 5 known gateways ("n" each), add manual ("n")
+    # 2D: image/video/3d/audio/language ("")
+    # 2E: plugins ("")
+    answers = iter([
+        "", "y", "y", "ask",
+        "", "0",
+        "n", "n", "n", "n", "n", "n",
+        "", "", "", "", "",
+        "",
+    ])
+    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": next(answers), say=spoken.append)
+    assert res["enabled"] is True
+    assert installed_calls == [True]
+    out = "\n".join(spoken)
+    assert "https://www.ohmygame.ai/docs" in out
+    assert "Installed bash" in out
+    settings_file = tmp_path / ".pi" / "agent" / "settings.json"
+    assert json.loads(settings_file.read_text(encoding="utf-8"))["shellPath"] == str(fake_bash)
 

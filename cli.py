@@ -554,26 +554,62 @@ def _run_ohmygame_setup_interactive(
 
     say("\n--- OhMyGame Design Stage Setup (Built-in OhMyGame Agent) ---")
 
-    # Stage 2A: CLI, shell, and default routing classification
-    omg["cli_path"] = _prompt_str(
-        "OhMyGame CLI path (`omg`; blank = auto-detect)",
-        omg["cli_path"],
-        ask,
-    )
-    detected_shell = omg["shell_path"] or ohmygame_env.find_shell_path("") or ""
-    omg["shell_path"] = _prompt_str(
-        "POSIX shell / bash path for built-in agent (blank = auto-detect)",
-        detected_shell,
-        ask,
-    )
-    resolved_shell = ohmygame_env.find_shell_path(omg["shell_path"])
-    cur_setting_val, cur_setting_src = ohmygame_env.read_shell_path_setting()
-    if cur_setting_val:
-        say(f"  [INFO] Current shellPath setting: {cur_setting_val} ({cur_setting_src})")
+    # Stage 2A: Auto-detect CLI & shell first; offer install / custom path only when missing
+    probe = ohmygame_env.probe_ohmygame_environment(omg)
+    if probe.get("cli_found"):
+        ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
+        say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
     else:
-        say(f"  [INFO] shellPath is not yet defined in {ohmygame_env.pi_settings_path()}")
-    if resolved_shell and cur_setting_val != resolved_shell:
-        if _prompt_bool(
+        say(f"  [WARN] OhMyGame CLI (`omg`) was not found on this machine.")
+        say(f"         Install guide: {ohmygame_env.OHMYGAME_DOCS_URL}")
+        manual_omg = _safe_ask(ask, "  Custom path to `omg` if installed elsewhere (Enter to skip): ").strip()
+        if manual_omg:
+            omg["cli_path"] = manual_omg
+            probe = ohmygame_env.probe_ohmygame_environment(omg)
+            if probe.get("cli_found"):
+                ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
+                say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
+            else:
+                say(f"  [WARN] `omg` not found at `{manual_omg}` (continuing so config can be saved).")
+
+    resolved_shell = probe.get("shell_path") if probe.get("shell_found") else ohmygame_env.find_shell_path(omg["shell_path"])
+    if resolved_shell:
+        say(f"  [OK] Detected shell: {resolved_shell}")
+    else:
+        say("  [WARN] No bash shell found (needed for `omg play` and `omg gen image`).")
+        if sys.platform != "win32":
+            if _prompt_bool("  Try installing `bash` now via `apt-get install -y bash`?", False, ask):
+                ires = ohmygame_env.install_bash_linux()
+                if ires.get("ok"):
+                    resolved_shell = ires.get("shell_path") or ohmygame_env.find_shell_path("")
+                    if resolved_shell:
+                        say(f"  [OK] Installed bash: {resolved_shell}")
+                else:
+                    say(f"  [WARN] Could not install bash: {ires.get('error')}")
+        else:
+            say("         Install Git for Windows (Git Bash) or enter an existing `bash.exe` path.")
+        if not resolved_shell:
+            manual_sh = _safe_ask(ask, "  Custom path to `bash` (Enter to skip): ").strip()
+            if manual_sh:
+                omg["shell_path"] = manual_sh
+                resolved_shell = ohmygame_env.find_shell_path(manual_sh)
+                if resolved_shell:
+                    say(f"  [OK] Detected shell: {resolved_shell}")
+                else:
+                    say(f"  [WARN] Shell not found at `{manual_sh}`.")
+
+    cur_setting_val = str(probe.get("shell_path_setting") or "")
+    cur_setting_src = str(probe.get("shell_path_setting_source") or "")
+    if not cur_setting_val:
+        cur_setting_val, cur_setting_src = ohmygame_env.read_shell_path_setting()
+    if resolved_shell and cur_setting_val == resolved_shell:
+        say(f"  [OK] shellPath configured: {cur_setting_val} ({cur_setting_src})")
+    else:
+        if cur_setting_val:
+            say(f"  [INFO] Current shellPath setting: {cur_setting_val} ({cur_setting_src})")
+        else:
+            say(f"  [INFO] shellPath is not yet defined in {ohmygame_env.pi_settings_path()}")
+        if resolved_shell and _prompt_bool(
             f"  Write \"shellPath\": \"{resolved_shell}\" to {ohmygame_env.pi_settings_path()}?",
             True,
             ask,
@@ -583,26 +619,13 @@ def _run_ohmygame_setup_interactive(
                 say(f"  [OK] Updated shellPath in {wres['path']}")
             else:
                 say(f"  [WARN] Could not update shellPath: {wres.get('error')}")
-    elif not resolved_shell:
-        hint = "Install Git Bash" if sys.platform == "win32" else "Run: sudo apt-get update && sudo apt-get install -y bash"
-        say(f"  [WARN] No bash shell found on this machine. {hint}")
+
     omg["default_classification"] = _prompt_choice(
         "Default brainstorming routing classification",
         omg["default_classification"],
         config.OHMYGAME_CLASSIFICATIONS,
         ask,
     )
-
-    probe = ohmygame_env.probe_ohmygame_environment(omg)
-    if probe.get("cli_found"):
-        ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
-        say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
-    else:
-        say(f"  [WARN] `omg` not found yet — install from {ohmygame_env.OHMYGAME_DOCS_URL} (continuing so config can be saved).")
-    if probe.get("shell_found"):
-        say(f"  [OK] Detected shell: {probe['shell_path']}")
-    else:
-        say("  [WARN] No Git Bash / bash shell found (needed for `omg play` and `omg gen image`).")
 
     # Stage 2B: Browser & trusted-LAN access
     lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()

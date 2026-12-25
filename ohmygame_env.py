@@ -148,6 +148,30 @@ def write_pi_shell_path(shell_path: str, settings_path: Path | None = None) -> d
     return {"ok": True, "path": str(target), "shellPath": raw}
 
 
+def install_bash_linux(*, timeout_s: float = 120.0) -> dict[str, Any]:
+    """Install ``bash`` on Debian/Ubuntu via ``apt-get`` when running with package-install rights."""
+    if os.name == "nt":
+        return {"ok": False, "error": "Automatic bash install is for Linux/Ubuntu only; install Git for Windows."}
+    apt = shutil.which("apt-get")
+    if not apt:
+        return {"ok": False, "error": "apt-get not found; install bash with your OS package manager."}
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        return {
+            "ok": False,
+            "error": "Package installation requires admin privileges — run `apt-get install -y bash` in an elevated terminal, then re-run setup.",
+        }
+    try:
+        proc = subprocess.run([apt, "install", "-y", "bash"], timeout=timeout_s, shell=False)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"bash install timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        return {"ok": False, "error": f"Failed to run bash installer: {exc}"}
+    if proc.returncode != 0:
+        return {"ok": False, "returncode": proc.returncode, "error": f"Installer exited with code {proc.returncode}"}
+    found = find_shell_path("")
+    return {"ok": True, "shell_path": found or ""}
+
+
 def detect_lan_ip() -> str:
     """Best-effort detection of the primary outbound LAN IPv4 address (no packets sent)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
