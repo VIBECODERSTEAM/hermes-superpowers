@@ -14,6 +14,46 @@ from typing import Any
 _THREAD_LOCK = threading.Lock()
 _TERMINAL_STATUSES = {"completed", "timed_out", "failed", "config_error"}
 _MAX_ENTRIES = 500
+_SECRET_KEY_EXACT = frozenset({
+    "api_key",
+    "apikey",
+    "secret",
+    "secret_key",
+    "password",
+    "passwd",
+    "token",
+    "access_token",
+    "refresh_token",
+    "oauth_token",
+    "auth_token",
+    "bearer_token",
+    "session_token",
+    "private_key",
+    "client_secret",
+    "credential",
+    "credentials",
+})
+_SECRET_KEY_SUFFIXES = ("_api_key", "_secret", "_password", "_token", "_private_key")
+
+
+def is_secret_key(key: str) -> bool:
+    norm = str(key or "").strip().lower()
+    if not norm:
+        return False
+    return norm in _SECRET_KEY_EXACT or norm.endswith(_SECRET_KEY_SUFFIXES)
+
+
+def strip_secret_fields(value: Any) -> Any:
+    """Recursively strip secret-like keys from nested dicts/lists before persistence."""
+    if isinstance(value, dict):
+        return {
+            k: strip_secret_fields(v)
+            for k, v in value.items()
+            if not is_secret_key(str(k))
+        }
+    if isinstance(value, list):
+        return [strip_secret_fields(item) for item in value]
+    return value
 
 
 def state_path() -> Path:
@@ -92,10 +132,12 @@ def _read_unlocked(path: Path) -> dict[str, Any]:
                 data["closed_sessions"] = {}
             if not isinstance(data.get("pending_handoffs"), dict):
                 data["pending_handoffs"] = {}
+            if not isinstance(data.get("project_metadata"), dict):
+                data["project_metadata"] = {}
             return data
     except (OSError, ValueError):
         pass
-    return {"advisories": {}, "closed_sessions": {}, "pending_handoffs": {}}
+    return {"advisories": {}, "closed_sessions": {}, "pending_handoffs": {}, "project_metadata": {}}
 
 
 def _write_unlocked(path: Path, data: dict[str, Any]) -> None:
@@ -349,3 +391,41 @@ def consume_pending_handoff(
         popped["consumed_by_session_id"] = str(session_id or "")
         _write_unlocked(target, data)
         return popped
+
+
+def get_project_metadata(project_dir: str | Path, *, path: Path | None = None) -> dict[str, Any]:
+    """Return durable project-level workflow metadata (classification, OhMyGame outcome/paths) for ``project_dir``."""
+    key = _project_key(project_dir)
+    target = path or state_path()
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        rec = data["project_metadata"].get(key)
+        return dict(rec) if isinstance(rec, dict) else {}
+
+
+def update_project_metadata(
+    project_dir: str | Path,
+    updates: dict[str, Any],
+    *,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically merge non-None sanitized metadata fields for ``project_dir``."""
+    key = _project_key(project_dir)
+    target = path or state_path()
+    clean_updates = strip_secret_fields({k: v for k, v in (updates or {}).items() if v is not None})
+    with _file_lock(target):
+        data = _read_unlocked(target)
+        existing = data["project_metadata"].get(key)
+        merged = dict(existing) if isinstance(existing, dict) else {}
+        merged.update(clean_updates)
+        merged["project_dir"] = str(Path(project_dir).expanduser().resolve())
+        merged["updated_at"] = time.time()
+        data["project_metadata"][key] = merged
+        if len(data["project_metadata"]) > _MAX_ENTRIES:
+            ordered = sorted(
+                data["project_metadata"].items(),
+                key=lambda kv: float((kv[1] or {}).get("updated_at") or 0.0),
+            )
+            data["project_metadata"] = dict(ordered[-_MAX_ENTRIES:])
+        _write_unlocked(target, data)
+        return dict(merged)

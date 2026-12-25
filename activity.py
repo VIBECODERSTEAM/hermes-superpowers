@@ -320,6 +320,7 @@ def _plan_progress_line(tasks: list[Any]) -> str:
         t for t in tasks
         if not _is_log_card(t)
         and "[brainstorming]" not in (t.title or "").lower()
+        and "[ohmygame-design]" not in (t.title or "").lower()
         and "[planning]" not in (t.title or "").lower()
         and "[decision]" not in (t.title or "").lower()
     ]
@@ -454,7 +455,7 @@ def collect_board_token_usage(
         if _is_log_card(t):
             continue
         title_l = (getattr(t, "title", "") or "").lower()
-        if "[brainstorming]" in title_l or "[planning]" in title_l or "[decision]" in title_l:
+        if "[brainstorming]" in title_l or "[ohmygame-design]" in title_l or "[planning]" in title_l or "[decision]" in title_l:
             continue
 
         try:
@@ -892,7 +893,7 @@ def sync_board_log(
         for t in tasks:
             if _is_log_card(t):
                 continue
-            if "[brainstorming]" in (t.title or "").lower() or "[planning]" in (t.title or "").lower():
+            if "[brainstorming]" in (t.title or "").lower() or "[ohmygame-design]" in (t.title or "").lower() or "[planning]" in (t.title or "").lower():
                 continue
 
             comments = _hermes.list_comments(conn, t.id)
@@ -1825,14 +1826,14 @@ def diagnose_board(
         # Check protected cards across whole board
         for t in all_tasks:
             tl = (t.title or "").lower()
-            if any(m in tl for m in ("[brainstorming]", "[planning]", "[execution-log]", "[decision]")):
+            if any(m in tl for m in ("[brainstorming]", "[ohmygame-design]", "[planning]", "[execution-log]", "[decision]")):
                 if getattr(t, "assignee", None) is not None and t.status not in {"done", "archived"}:
                     protected_issues.append(f"{t.id} ({t.title[:40]}) has assignee={t.assignee!r}")
 
         matched_tasks: list[tuple[int | None, str, Any]] = []
         for t in all_tasks:
             tl = (t.title or "").lower()
-            is_protected_meta = any(m in tl for m in ("[brainstorming]", "[planning]", "[execution-log]", "[decision]"))
+            is_protected_meta = any(m in tl for m in ("[brainstorming]", "[ohmygame-design]", "[planning]", "[execution-log]", "[decision]"))
             m = _TASK_NUM_RE.search(t.title or "")
             num = int(m.group(1)) if m else None
             tid_core = str(t.id or "").lower().removeprefix("t_")

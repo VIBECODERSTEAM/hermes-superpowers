@@ -61,6 +61,7 @@ def test_every_skill_has_valid_frontmatter_and_no_foreign_or_obsolete_refs():
     expected = {
         "using-superpowers",
         "brainstorming",
+        "ohmygame-design",
         "writing-plans",
         "kanban-driven-development",
         "executing-plans",

@@ -50,22 +50,26 @@ Run after Step 0A is confirmed:
 
 Once intent is clear, present 2-3 concrete architectural approaches in a dedicated message with trade-offs and a clear recommendation. Wait for your human partner to pick an approach.
 
-## Step 3: Draft the Design Spec & Run `builder-check`
+## Step 3: Classify Project & Draft Optional Design Spec
 
-1. Save the design specification to `<project>/.superpowers/attachments/DESIGN.MD` (or the user's preferred path) covering: Intent/Why, Goals/Non-Goals/Anti-Goals, Constraints, Approaches Considered, Detailed Design, and What Is Left to the Builder.
-2. Dispatch a fresh read-only subagent (`delegate_task`) with `builder-check-prompt.md` from this directory to audit the spec for gaps.
-3. Resolve minor calls yourself (labeled clearly as builder calls), ask the human only for truly open decisions, update `DESIGN.MD`, and present it for explicit approval.
+1. Determine `project_classification` for the project:
+   - **`designed`**: games, websites, or interactive visual applications that enter the OhMyGame graphical design stage (`superpowers:ohmygame-design`) before `DESIGN.MD` and `PLAN.MD`.
+   - **`non-designed`**: backend services, libraries, CLIs, or non-visual tasks that go directly to `planning` (`superpowers:writing-plans`).
+   - **`unknown`**: ask your human partner to confirm `designed` vs `non-designed` before completing brainstorming.
+2. **For `designed` projects:** keep `IDEA.MD` complete and approved — do **NOT** require or create `DESIGN.MD` yet (`DESIGN.MD` is authored in `planning` after `ohmygame-design` produces `DESIGN_UI.MD`).
+3. **For `non-designed` projects:** save the design specification to `<project>/.superpowers/attachments/DESIGN.MD` (or the user's preferred path) covering Intent/Why, Goals/Non-Goals/Anti-Goals, Constraints, Approaches Considered, Detailed Design, and What Is Left to the Builder, run a fresh read-only subagent (`delegate_task`) with `builder-check-prompt.md` to audit gaps, and present `DESIGN.MD` for explicit approval.
 
-## Step 4: Complete Brainstorming Card & Hand Off to Design & Planning
+## Step 4: Complete Brainstorming Card & Hand Off to Next Stage
 
 <HARD-GATE>
 Do NOT write production code or publish Kanban execution cards until your human partner approves the direction/design.
 </HARD-GATE>
 
 Once brainstorming is approved:
-1. Complete the Brainstorming card to **`done`** via `superpowers_brainstorm_card(action="complete", task_id=..., spec_path=..., summary=...)` (leaving `plan_path` unset).
-   - This marks `[brainstorming]` **`done`** (preserving the `.superpowers/attachments/IDEA.MD` link for human review) AND automatically creates **one** protected **`[planning] [human] [local-only]`** milestone card linking **both** `.superpowers/attachments/DESIGN.MD` and `.superpowers/attachments/PLAN.MD`.
-2. Ask your human partner whether to:
-   - **Continue Design & Planning in this session** — immediately invoke `skill_view("superpowers:writing-plans")` and update `DESIGN.MD` + `PLAN.MD` linked on the `[planning]` card; OR
-   - **Move Design & Planning to a fresh chat session** (recommended after a long brainstorm or when switching to a stronger model for planning) — invoke `skill_view("superpowers:refresh-session")` and call `superpowers_session_handoff(action="create", stage="planning", status="in_progress", active_card_id=<planning_task_id>, key_files=[IDEA.MD, DESIGN.MD, PLAN.MD], ...)` to write a timestamped `.superpowers/handoffs/HANDOFF-*.md` and lock this session so the new session starts clean with `writing-plans` loaded and `brainstorming` skipped.
+1. Complete the Brainstorming card via `superpowers_brainstorm_card(action="complete", task_id=<brainstorm_card_id>, project_dir="<project root>", project_classification="<designed|non-designed>", summary=...)` (leaving `plan_path` unset; pass `spec_path` only for `non-designed` projects).
+   - If **`designed`**: marks `[brainstorming]` **`done`** without requiring `DESIGN.MD` and automatically creates/reuses one protected **`[ohmygame-design] [human] [local-only]`** card (parent = brainstorming card) linked to `IDEA.MD` and `DESIGN_UI.MD`.
+   - If **`non-designed`**: marks `[brainstorming]` **`done`** and automatically creates/reuses one protected **`[planning] [human] [local-only]`** card linking `DESIGN.MD` and `PLAN.MD`.
+2. Ask your human partner whether to continue in this session or move to a fresh chat session (`superpowers:refresh-session`):
+   - **If `next_stage == "ohmygame-design"`:** invoke `skill_view("superpowers:ohmygame-design")` (or create a handoff with `stage="ohmygame-design"`, `status="in_progress"`, `active_card_id=<ohmygame_task_id>`, `key_files=[IDEA.MD, DESIGN_UI.MD]`).
+   - **If `next_stage == "planning"`:** invoke `skill_view("superpowers:writing-plans")` (or create a handoff with `stage="planning"`, `status="in_progress"`, `active_card_id=<planning_task_id>`, `key_files=[IDEA.MD, DESIGN.MD, PLAN.MD]`).
 3. Once the design and implementation plan are approved, proceed to `superpowers:kanban-driven-development` (`superpowers_publish_plan` marks the `[planning]` milestone card `done` and publishes the sequential worker cards).

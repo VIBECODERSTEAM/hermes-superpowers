@@ -78,7 +78,7 @@ def register(ctx: Any) -> None:
         schema=tools.BRAINSTORM_CARD_SCHEMA,
         handler=tools.handle_brainstorm_card,
         check_fn=_is_chat_session,
-        description="Start, update, or complete the special protected [brainstorming] [human] [local-only] Kanban card linked to IDEA.MD.",
+        description="Start, update, complete, or skip protected [brainstorming], [ohmygame-design], and [planning] [human] [local-only] Kanban milestone cards.",
     )
     ctx.register_tool(
         name="superpowers_publish_plan",

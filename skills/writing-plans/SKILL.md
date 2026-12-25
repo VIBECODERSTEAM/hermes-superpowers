@@ -9,11 +9,12 @@ Write bite-sized, unambiguous implementation plans interactively in the current 
 
 **Announce at start:** "I'm using `superpowers:writing-plans` to create the implementation plan."
 
-**Milestone card & attachments:** Reuse the single `[planning] [human] [local-only]` card opened when `[brainstorming]` completed (or create one via `superpowers_brainstorm_card(action="start", stage="planning", topic=...)`). Design and Planning share this one milestone card with **two separate linked attachment files** under `<project>/.superpowers/attachments/`:
-- **Design Spec & Q/A:** `<project>/.superpowers/attachments/DESIGN.MD`
-- **Implementation Plan & Q/A:** `<project>/.superpowers/attachments/PLAN.MD`
+**Milestone card & attachments:** Reuse the single `[planning] [human] [local-only]` card opened when `[brainstorming]` or `[ohmygame-design]` completed/skipped (or create one via `superpowers_brainstorm_card(action="start", stage="planning", topic=...)`). Planning accepts `IDEA.MD` plus optional approved `DESIGN_UI.MD` (or `ohmygame-design` skip reason) and optional Option D migration metadata (`old_project_dir`, `migration_mode`, `old_project_retired`), and produces/maintains two separate linked attachment files under `<project>/.superpowers/attachments/`:
+- **Design Spec & Q/A (gameplay, rules, software architecture):** `<project>/.superpowers/attachments/DESIGN.MD`
+- **Implementation Plan & Q/A (referencing `DESIGN_UI.MD` for UI tasks when approved):** `<project>/.superpowers/attachments/PLAN.MD`
+- **Graphical Design Reference (optional, when approved in `ohmygame-design`):** `<project>/.superpowers/attachments/DESIGN_UI.MD`
 
-Keep both files updated as you refine design and plan details together in chat (user path preferences override).
+Keep `DESIGN.MD` and `PLAN.MD` updated as you refine design and plan details together in chat (user path preferences override).
 
 ## Plan Header Template
 
@@ -53,5 +54,5 @@ Before handing off:
 ## Execution Handoff
 
 Link the saved plan and ask your human partner to confirm it and choose the execution mode:
-- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the `[planning]` milestone card `done` (with Spec & Plan links), and publishes strictly sequential `[review]` cards + `[crit] [review]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan`, supervised by `calling-mom`.
+- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the `[planning]` milestone card `done` (with Spec & Plan links), and publishes strictly sequential `[review]` cards + `[crit] [review]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan` (pass optional `design_ui_path` alongside `spec_path` pointed at `DESIGN.MD` when `DESIGN_UI.MD` was approved), supervised by `calling-mom`.
 - **Inline (`superpowers:executing-plans`):** Marks the `[planning]` milestone card `done` and executes sequentially in the current chat session without dispatching Kanban workers.

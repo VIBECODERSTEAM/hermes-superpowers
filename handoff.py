@@ -17,6 +17,7 @@ except ImportError:
 
 _STAGE_SKILL_DEFAULTS: dict[str, list[str]] = {
     "brainstorming": ["superpowers:brainstorming"],
+    "ohmygame-design": ["superpowers:ohmygame-design"],
     "planning": ["superpowers:writing-plans", "superpowers:kanban-driven-development"],
     "polishing": [
         "superpowers:systematic-debugging",
@@ -48,13 +49,13 @@ SESSION_HANDOFF_SCHEMA: dict[str, Any] = {
         },
         "stage": {
             "type": "string",
-            "enum": ["brainstorming", "planning", "polishing", "finishing", "maintenance"],
+            "enum": ["brainstorming", "ohmygame-design", "planning", "polishing", "finishing", "maintenance"],
             "description": "Active workflow stage for the next session (determines which skills to load).",
         },
         "status": {
             "type": "string",
-            "enum": ["in_progress", "finished"],
-            "description": "Whether the current stage/project milestone is in_progress or finished (default: 'in_progress').",
+            "enum": ["in_progress", "awaiting_approval", "approved", "skipped", "finished"],
+            "description": "Current stage status (in_progress, awaiting_approval, approved, skipped, or finished; default: 'in_progress').",
         },
         "summary": {
             "type": "string",
@@ -94,6 +95,43 @@ SESSION_HANDOFF_SCHEMA: dict[str, Any] = {
             "type": "string",
             "description": "For action='load': filename (e.g. HANDOFF-2026-12-15_143022.md) or absolute path (defaults to newest).",
         },
+        "project_classification": {
+            "type": "string",
+            "enum": ["designed", "non-designed", "unknown"],
+            "description": "Optional project classification metadata.",
+        },
+        "idea_path": {"type": "string", "description": "Optional path to IDEA.MD."},
+        "design_ui_path": {"type": "string", "description": "Optional path to DESIGN_UI.MD."},
+        "spec_path": {"type": "string", "description": "Optional path to DESIGN.MD."},
+        "design_status": {"type": "string", "description": "Optional logical ohmygame-design status."},
+        "approval_status": {"type": "string", "description": "Optional design approval status."},
+        "skip_reason": {"type": "string", "description": "Optional skip reason when ohmygame-design is skipped."},
+        "ohmygame_project_dir": {"type": "string", "description": "Optional OhMyGame working directory (defaults to project_dir)."},
+        "ohmygame_project_name": {"type": "string", "description": "Optional OhMyGame project folder basename."},
+        "canvas_board_id": {"type": "string", "description": "Optional OhMyGame canvas board ID (distinct from Kanban board)."},
+        "chat_id": {"type": "string", "description": "Optional OhMyGame browser chat ID."},
+        "chat_agent": {"type": "string", "description": "Optional OhMyGame chat agent."},
+        "chat_model": {"type": "string", "description": "Optional OhMyGame chat model."},
+        "chat_effort": {"type": "string", "description": "Optional OhMyGame chat effort level."},
+        "chat_mode": {"type": "string", "description": "Optional OhMyGame chat mode."},
+        "connected_plugins": {"type": "array", "items": {"type": "string"}, "description": "Optional list of connected/starred OhMyGame engine plugins."},
+        "last_prompt": {"type": "string", "description": "Optional last OhMyGame prompt."},
+        "last_attachments": {"type": "array", "items": {"type": "string"}, "description": "Optional attachment paths from last OhMyGame prompt."},
+        "last_plan_mode": {"type": "boolean", "description": "Optional --plan flag state for last OhMyGame prompt."},
+        "latest_backup": {"description": "Optional latest OhMyGame backup reference."},
+        "backup_history": {"type": "array", "description": "Optional backup history list."},
+        "old_project_dir": {"type": "string", "description": "Optional separate read-only legacy project directory for Option D migration."},
+        "migration_mode": {"type": ["string", "null"], "enum": ["transfer_and_adapt", "new_codebase", None], "description": "Optional Option D migration mode."},
+        "old_project_retired": {"type": "boolean", "description": "Optional flag noting whether old_project_dir is retired."},
+        "server_lan_ip": {"type": "string", "description": "Optional server LAN IP for OhMyGame pairing."},
+        "browser_url": {"type": "string", "description": "Optional OhMyGame LAN browser review URL."},
+        "browser_access_method": {"type": "string", "enum": ["lan_pair", "none"], "description": "Optional browser access method."},
+        "paired_devices": {"type": "array", "description": "Optional paired LAN devices."},
+        "browser_access_status": {"type": "string", "description": "Optional browser access verification status."},
+        "browser_access_verified_at": {"type": "string", "description": "Optional browser access verification timestamp."},
+        "compatibility_status": {"type": "string", "description": "Optional OhMyGame compatibility status."},
+        "environment_status": {"type": "string", "description": "Optional OhMyGame environment status."},
+        "media_provider_status": {"type": "object", "description": "Optional media provider readiness metadata (no secrets)."},
     },
     "required": ["action"],
 }
@@ -120,7 +158,12 @@ def resolve_stage_skills(
     stage_norm = (stage or "polishing").strip().lower()
     status_norm = (status or "in_progress").strip().lower()
 
-    if status_norm == "finished" and stage_norm in {"brainstorming", "planning"}:
+    if stage_norm == "ohmygame-design":
+        if status_norm in {"approved", "skipped", "finished"}:
+            default_load = ["superpowers:writing-plans"]
+        else:
+            default_load = list(_STAGE_SKILL_DEFAULTS["ohmygame-design"])
+    elif status_norm == "finished" and stage_norm in {"brainstorming", "planning"}:
         next_stage = "planning" if stage_norm == "brainstorming" else "finishing"
         default_load = _STAGE_SKILL_DEFAULTS[next_stage]
     elif status_norm == "finished" and stage_norm not in {"finishing"}:
@@ -152,23 +195,29 @@ def _yaml_quote(val: str) -> str:
 
 
 def _render_handoff_markdown(meta: dict[str, Any], body: str) -> str:
+    clean_meta = state.strip_secret_fields(meta)
     lines = [
         "---",
-        f"stage: {meta['stage']}",
-        f"status: {meta['status']}",
-        f"created_at: {_yaml_quote(meta['created_at'])}",
-        f"project_dir: {_yaml_quote(meta['project_dir'])}",
-        f"source_session_id: {_yaml_quote(meta.get('source_session_id') or '')}",
-        f"board: {_yaml_quote(meta.get('board') or '')}",
-        f"active_card_id: {_yaml_quote(meta.get('active_card_id') or '')}",
-        f"summary: {_yaml_quote(meta.get('summary') or '')}",
-        f"skills_to_load: {json.dumps(meta.get('skills_to_load') or [])}",
-        f"key_files: {json.dumps(meta.get('key_files') or [])}",
+        f"stage: {clean_meta['stage']}",
+        f"status: {clean_meta['status']}",
+        f"created_at: {_yaml_quote(clean_meta['created_at'])}",
+        f"project_dir: {_yaml_quote(clean_meta['project_dir'])}",
+        f"source_session_id: {_yaml_quote(clean_meta.get('source_session_id') or '')}",
+        f"board: {_yaml_quote(clean_meta.get('board') or '')}",
+        f"active_card_id: {_yaml_quote(clean_meta.get('active_card_id') or '')}",
+        f"summary: {_yaml_quote(clean_meta.get('summary') or '')}",
+        f"skills_to_load: {json.dumps(clean_meta.get('skills_to_load') or [])}",
+        f"key_files: {json.dumps(clean_meta.get('key_files') or [])}",
+    ]
+    for key in tools.OHMYGAME_HANDOFF_METADATA_KEYS:
+        if key in clean_meta and clean_meta[key] is not None:
+            lines.append(f"{key}: {json.dumps(clean_meta[key])}")
+    lines.extend([
         "---",
         "",
         (body or "").strip() or "_No additional handoff notes recorded._",
         "",
-    ]
+    ])
     return "\n".join(lines)
 
 
@@ -185,7 +234,13 @@ def _parse_handoff_file(path: Path) -> tuple[dict[str, Any], str]:
                 continue
             k = key.strip()
             v = val.strip()
-            if v.startswith("[") and v.endswith("]"):
+            if (v.startswith("[") and v.endswith("]")) or (v.startswith("{") and v.endswith("}")):
+                try:
+                    meta[k] = json.loads(v)
+                    continue
+                except ValueError:
+                    pass
+            if v in {"true", "false", "null"}:
                 try:
                     meta[k] = json.loads(v)
                     continue
@@ -199,7 +254,7 @@ def _parse_handoff_file(path: Path) -> tuple[dict[str, Any], str]:
                     meta[k] = v[1:-1]
                     continue
             meta[k] = v.strip("'\"")
-    return meta, body
+    return state.strip_secret_fields(meta), body
 
 
 def detect_refresh_session_invocation(user_message: str | None) -> tuple[str | None, str]:
@@ -249,6 +304,19 @@ def format_auto_load_pointer(record: dict[str, Any]) -> str:
         lines.append(f"- **Kanban Board:** `{board}`")
     if active_card:
         lines.append(f"- **Active Milestone Card:** `{active_card}`")
+    if stage == "ohmygame-design":
+        canvas_id = str(record.get("canvas_board_id") or "").strip()
+        chat_id = str(record.get("chat_id") or "").strip()
+        browser_url = str(record.get("browser_url") or "").strip()
+        omg_bits = []
+        if canvas_id:
+            omg_bits.append(f"canvas=`{canvas_id}`")
+        if chat_id:
+            omg_bits.append(f"chat=`{chat_id}`")
+        if browser_url:
+            omg_bits.append(f"url=`{browser_url}`")
+        if omg_bits:
+            lines.append("- **OhMyGame Session:** " + " · ".join(omg_bits))
     if key_files:
         lines.append("- **Key Project Files:** " + ", ".join(f"`{p}`" for p in key_files[:8]))
     lines.extend([
@@ -295,7 +363,16 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 return json.dumps({"ok": False, "error": "content is required for action='create'"})
             board = str(args.get("board") or "").strip()
             active_card_id = str(args.get("active_card_id") or "").strip()
+            extra_meta = tools._collect_metadata_updates(
+                {k: args[k] for k in tools.OHMYGAME_HANDOFF_METADATA_KEYS if k in args},
+                project_dir=proj,
+            )
             key_files = _dedupe(list(args.get("key_files") or []))
+            if stage == "ohmygame-design":
+                att_dir = tools.attachments_dir(proj)
+                idea_kf = str(extra_meta.get("idea_path") or (att_dir / "IDEA.MD").resolve())
+                design_ui_kf = str(extra_meta.get("design_ui_path") or (att_dir / "DESIGN_UI.MD").resolve())
+                key_files = _dedupe([idea_kf, design_ui_kf, *key_files])
             close_session = True if args.get("close_session") is None else bool(args.get("close_session"))
             sid = str(args.get("session_id") or "").strip() or _hermes.get_current_session_id()
 
@@ -318,6 +395,9 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "key_files": key_files,
                 "handoff_path": str(hpath),
             }
+            for k, v in extra_meta.items():
+                if v is not None:
+                    meta[k] = v
             hpath.write_text(_render_handoff_markdown(meta, content), encoding="utf-8")
             state.set_pending_handoff(proj, meta)
             linked_card_id = tools.attach_handoff_to_card(
@@ -327,6 +407,7 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 active_card_id=active_card_id,
                 key_files=key_files,
                 summary=summary,
+                metadata=extra_meta or None,
             )
 
             session_lock = "unlocked"
@@ -343,7 +424,7 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 else:
                     session_lock = "locking_on_return"
 
-            return json.dumps({
+            create_out: dict[str, Any] = {
                 "ok": True,
                 "action": "create",
                 "handoff_path": str(hpath),
@@ -351,11 +432,16 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "stage": stage,
                 "status": status,
                 "skills_to_load": load_skills,
+                "key_files": key_files,
                 "close_session": close_session,
                 "session_lock": session_lock,
                 "linked_card_id": linked_card_id,
                 "project_dir": str(proj),
-            })
+            }
+            for k, v in extra_meta.items():
+                if v is not None:
+                    create_out[k] = v
+            return json.dumps(create_out)
 
         if action == "list":
             pending = state.get_pending_handoff(proj)
@@ -405,7 +491,7 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
             load_skills = resolve_stage_skills(stage, status, skills_to_load=raw_load)
             sid = str(args.get("session_id") or "").strip() or _hermes.get_current_session_id()
             state.consume_pending_handoff(proj, session_id=sid, handoff_path=str(target))
-            return json.dumps({
+            load_out: dict[str, Any] = {
                 "ok": True,
                 "action": "load",
                 "filename": target.name,
@@ -419,7 +505,11 @@ def handle_session_handoff(args: dict[str, Any] | None, **_: Any) -> str:
                 "key_files": meta.get("key_files") or [],
                 "skills_to_load": load_skills,
                 "content": body,
-            })
+            }
+            for k in tools.OHMYGAME_HANDOFF_METADATA_KEYS:
+                if k in meta and meta[k] is not None:
+                    load_out[k] = meta[k]
+            return json.dumps(load_out)
 
         return json.dumps({"ok": False, "error": f"Unknown action: {action!r}"})
     except Exception as exc:

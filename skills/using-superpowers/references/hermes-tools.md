@@ -7,7 +7,7 @@
 | Search files / web | `search_files` / `web_search` / `web_extract` |
 | Invoke a skill | `skill_view("superpowers:<skill-name>")` |
 | Interactive subagent (chat only) | `delegate_task(goal=..., context=...)` |
-| Protected milestone card (`[brainstorming]` / `[planning]`) | `superpowers_brainstorm_card(action="start"\|"update"\|"complete", ...)` |
+| Protected milestone card (`[brainstorming]` / `[ohmygame-design]` / `[planning]`) | `superpowers_brainstorm_card(action="start"\|"update"\|"complete"\|"skip", ...)` |
 | Publish plan to Kanban | `superpowers_publish_plan(...)` |
 | Check Kanban plan status | `superpowers_plan_status(plan_slug=...)` |
 | Distilled fresh-session handoff / resume | `superpowers_session_handoff(action="create"\|"list"\|"load", ...)` |

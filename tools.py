@@ -10,21 +10,23 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import _hermes, activity, config
+    from . import _hermes, activity, config, state
 except ImportError:
     import _hermes
     import activity
     import config
+    import state
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 ATTACHMENTS_REL_DIR = Path(".superpowers") / "attachments"
 HANDOFFS_REL_DIR = Path(".superpowers") / "handoffs"
 INBOX_REL_DIR = Path(".superpowers") / "inbox"
+BACKUPS_REL_DIR = Path(".superpowers") / "backups"
 
 
 def attachments_dir(project_dir: Path | str) -> Path:
-    """Hardcoded project directory for Kanban card attachment files (IDEA.MD, DESIGN.MD, PLAN.MD)."""
+    """Hardcoded project directory for Kanban card attachment files (IDEA.MD, DESIGN_UI.MD, DESIGN.MD, PLAN.MD)."""
     return (Path(project_dir).expanduser().resolve() / ATTACHMENTS_REL_DIR).resolve()
 
 
@@ -36,6 +38,11 @@ def handoffs_dir(project_dir: Path | str) -> Path:
 def inbox_dir(project_dir: Path | str) -> Path:
     """Hardcoded project inbox directory for initial specs, attachments, or starter .zip archives."""
     return (Path(project_dir).expanduser().resolve() / INBOX_REL_DIR).resolve()
+
+
+def backups_dir(project_dir: Path | str) -> Path:
+    """Hardcoded project backups directory for OhMyGame rollback snapshots (never cleaned up by plugin)."""
+    return (Path(project_dir).expanduser().resolve() / BACKUPS_REL_DIR).resolve()
 
 
 def is_hermes_internal_dir(path: Path | str) -> bool:
@@ -69,32 +76,74 @@ BRAINSTORM_CARD_SCHEMA: dict[str, Any] = {
     "properties": {
         "action": {
             "type": "string",
-            "enum": ["start", "update", "complete"],
-            "description": "Lifecycle action for a protected interactive stage milestone card (brainstorming or planning).",
+            "enum": ["start", "update", "complete", "skip"],
+            "description": "Lifecycle action for a protected interactive stage milestone card (brainstorming, ohmygame-design, or planning).",
         },
         "stage": {
             "type": "string",
-            "enum": ["brainstorming", "planning"],
+            "enum": ["brainstorming", "ohmygame-design", "planning"],
             "description": "Interactive chat milestone stage (default: 'brainstorming').",
         },
-        "topic": {"type": "string", "description": "Short topic title (required for 'start')."},
-        "task_id": {"type": "string", "description": "Existing stage card ID (required for 'update'/'complete')."},
-        "parent_task_id": {"type": "string", "description": "Optional parent milestone card ID (e.g. link planning card to brainstorming card)."},
+        "topic": {"type": "string", "description": "Short topic title (optional for 'start'; defaults when omitted)."},
+        "task_id": {"type": "string", "description": "Existing stage card ID (required for 'update'/'complete'/'skip')."},
+        "parent_task_id": {"type": "string", "description": "Optional parent milestone card ID (e.g. link ohmygame-design or planning card to prior stage card)."},
         "next_stage": {
             "type": "boolean",
-            "description": "When completing a brainstorming card without plan_path, automatically create the protected [planning] milestone card (default: true).",
+            "description": "When completing brainstorming or completing/skipping ohmygame-design, automatically create or reuse the next protected stage milestone card (default: true).",
+        },
+        "project_classification": {
+            "type": "string",
+            "enum": ["designed", "non-designed", "unknown"],
+            "description": "Whether the project enters the interactive ohmygame-design stage ('designed'), skips straight to planning ('non-designed'), or requires human confirmation ('unknown').",
         },
         "project_dir": {"type": "string", "description": "Project root directory (defaults to current working directory)."},
         "idea_path": {"type": "string", "description": "Explicit path for IDEA.MD (defaults to <project_dir>/.superpowers/attachments/IDEA.MD)."},
+        "design_ui_path": {"type": "string", "description": "Explicit path for DESIGN_UI.MD (defaults to <project_dir>/.superpowers/attachments/DESIGN_UI.MD for ohmygame-design)."},
         "summary": {"type": "string", "description": "Current understanding or final summary of stage decisions."},
-        "spec_path": {"type": "string", "description": "Path to the Design Spec markdown file (defaults to <project_dir>/.superpowers/attachments/DESIGN.MD for planning)."},
+        "spec_path": {"type": "string", "description": "Optional path to DESIGN.MD (absent during ohmygame-design; defaults to <project_dir>/.superpowers/attachments/DESIGN.MD for planning)."},
         "plan_path": {"type": "string", "description": "Path to the Implementation Plan markdown file (defaults to <project_dir>/.superpowers/attachments/PLAN.MD for planning)."},
         "attachments": {
             "type": "array",
             "items": {"type": "string"},
             "description": "Optional extra file paths created during this stage (e.g. AUDIT.md, notes, diagrams) to link on the card.",
         },
-        "board": {"type": "string", "description": "Optional Kanban board slug (auto-resolves or creates project board if omitted)."},
+        "board": {"type": "string", "description": "Optional Hermes Kanban board slug (auto-resolves or creates project board if omitted; distinct from canvas_board_id)."},
+        "design_status": {
+            "type": "string",
+            "enum": ["in_progress", "awaiting_approval", "approved", "skipped"],
+            "description": "Optional logical ohmygame-design stage status.",
+        },
+        "approval_status": {"type": "string", "description": "Optional approval status for the stage design."},
+        "skip_reason": {"type": "string", "description": "Optional reason recorded when action='skip' skips ohmygame-design."},
+        "ohmygame_project_dir": {"type": "string", "description": "OhMyGame working directory (defaults to project_dir)."},
+        "ohmygame_project_name": {"type": "string", "description": "OhMyGame project folder basename used in /p/<name>?chat=<chat-id>."},
+        "canvas_board_id": {"type": "string", "description": "OhMyGame canvas board ID (distinct from Hermes Kanban board)."},
+        "chat_id": {"type": "string", "description": "Active OhMyGame browser chat ID."},
+        "chat_agent": {"type": "string", "description": "Selected OhMyGame chat agent."},
+        "chat_model": {"type": "string", "description": "Selected OhMyGame chat model."},
+        "chat_effort": {"type": "string", "description": "Optional OhMyGame chat effort level."},
+        "chat_mode": {"type": "string", "description": "Selected OhMyGame chat mode (e.g. accept-edits)."},
+        "connected_plugins": {"type": "array", "items": {"type": "string"}, "description": "Starred OhMyGame engine plugins (e.g. godot, unity, blender)."},
+        "last_prompt": {"type": "string", "description": "Last prompt sent to OhMyGame chat."},
+        "last_attachments": {"type": "array", "items": {"type": "string"}, "description": "Attachment paths sent with last OhMyGame prompt."},
+        "last_plan_mode": {"type": "boolean", "description": "Whether --plan mode was enabled for the last prompt."},
+        "latest_backup": {"description": "Latest OhMyGame rollback backup reference (path string or backup pair object)."},
+        "backup_history": {"type": "array", "description": "History of timestamped DESIGN_UI-<TS>.MD + omg-backup-<TS>.zip rollback points."},
+        "old_project_dir": {"type": "string", "description": "Optional separate read-only legacy project directory for Option D migration."},
+        "migration_mode": {"type": ["string", "null"], "enum": ["transfer_and_adapt", "new_codebase", None], "description": "Optional Option D migration mode."},
+        "old_project_retired": {"type": "boolean", "description": "Whether old_project_dir has been retired after migration approval."},
+        "server_lan_ip": {"type": "string", "description": "Server LAN IP used for OhMyGame trusted-LAN browser pairing."},
+        "browser_url": {"type": "string", "description": "OhMyGame trusted-LAN HTTP browser review URL."},
+        "browser_access_method": {"type": "string", "enum": ["lan_pair", "none"], "description": "Browser access method ('lan_pair' or 'none')."},
+        "paired_devices": {"type": "array", "description": "Paired LAN devices reported by omg device list."},
+        "browser_access_status": {"type": "string", "description": "Browser access readiness/verification status."},
+        "browser_access_verified_at": {"type": "string", "description": "ISO timestamp when LAN browser access was verified."},
+        "compatibility_status": {"type": "string", "description": "Optional OhMyGame compatibility classification."},
+        "environment_status": {"type": "string", "description": "Optional OhMyGame environment readiness summary."},
+        "media_provider_status": {
+            "type": "object",
+            "description": "Optional provider readiness metadata by category (coding, image, video, 3d, audio); never stores secrets.",
+        },
     },
     "required": ["action"],
 }
@@ -105,8 +154,9 @@ PUBLISH_PLAN_SCHEMA: dict[str, Any] = {
         "plan_title": {"type": "string", "description": "Human-readable plan title."},
         "plan_slug": {"type": "string", "description": "Optional short slug (derived from plan_title if omitted)."},
         "plan_path": {"type": "string", "description": "Path to the implementation plan markdown file."},
-        "spec_path": {"type": "string", "description": "Path to the design spec markdown file."},
+        "spec_path": {"type": "string", "description": "Path to the design spec markdown file (DESIGN.MD)."},
         "idea_path": {"type": "string", "description": "Optional path to IDEA.MD brainstorming log."},
+        "design_ui_path": {"type": "string", "description": "Optional path to approved DESIGN_UI.MD graphical design specification."},
         "worktree_path": {"type": "string", "description": "Path to the single shared git worktree for this plan."},
         "workspace_mode": {
             "type": "string",
@@ -138,6 +188,8 @@ PUBLISH_PLAN_SCHEMA: dict[str, Any] = {
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "workspace": {"type": "string"},
                     "critical": {"type": "boolean"},
+                    "design_ui_path": {"type": "string", "description": "Optional per-task override path to DESIGN_UI.MD."},
+                    "include_design_ui": {"type": "boolean", "description": "Set false to omit top-level DESIGN_UI.MD link on a non-UI task card."},
                 },
                 "required": ["key", "title", "brief"],
             },
@@ -183,6 +235,29 @@ def ensure_idea_file(idea_path: Path, topic: str, summary: str = "") -> Path:
     return resolved
 
 
+def ensure_design_ui_file(design_ui_path: Path, topic: str, summary: str = "") -> Path:
+    """Create DESIGN_UI.MD with initial OhMyGame graphical design sections if missing (never overwrites)."""
+    resolved = design_ui_path.expanduser().resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    if not resolved.exists():
+        summary_block = summary.strip() or "_Visual direction, scenes, and OhMyGame canvas references._"
+        resolved.write_text(
+            f"# {topic} — Graphical and Interface Design\n\n"
+            f"## 1. Header\n\n"
+            f"- **Project:** {topic}\n"
+            f"- **Design Status:** in_progress\n"
+            f"- **Approval Status:** pending\n\n"
+            f"## 2. Global Visual Style\n\n{summary_block}\n\n"
+            f"## 3. Scene Inventory & Scene Designs\n\n"
+            f"## 4. Shared Components & Responsive Layouts\n\n"
+            f"## 5. Media Assets & OhMyGame Canvas References\n\n"
+            f"## 6. Migration & Backups / Prompt History\n\n"
+            f"## 7. Open Visual Questions & Final Approval\n\n",
+            encoding="utf-8",
+        )
+    return resolved
+
+
 def ensure_design_file(design_path: Path, topic: str, summary: str = "") -> Path:
     """Create DESIGN.MD with design specification & Q&A sections if missing (never overwrites)."""
     resolved = design_path.expanduser().resolve()
@@ -214,8 +289,187 @@ def ensure_plan_file(plan_path: Path, topic: str, summary: str = "") -> Path:
     return resolved
 
 
-_PRIMARY_STAGE_FILES = frozenset({"IDEA.MD", "DESIGN.MD", "PLAN.MD"})
+_PRIMARY_STAGE_FILES = frozenset({"IDEA.MD", "DESIGN_UI.MD", "DESIGN.MD", "PLAN.MD"})
+_SUPPORTED_STAGES = frozenset({"brainstorming", "ohmygame-design", "planning"})
+_VALID_CLASSIFICATIONS = frozenset({"designed", "non-designed", "unknown"})
+_VALID_OHMYGAME_STATES = frozenset({"in_progress", "awaiting_approval", "approved", "skipped"})
+_VALID_MIGRATION_MODES = frozenset({"transfer_and_adapt", "new_codebase"})
+_VALID_BROWSER_METHODS = frozenset({"lan_pair", "none"})
+
+STAGE_METADATA_KEYS: tuple[str, ...] = (
+    "project_dir",
+    "board",
+    "project_classification",
+    "idea_path",
+    "design_ui_path",
+    "spec_path",
+    "design_status",
+    "approval_status",
+    "skip_reason",
+    "ohmygame_stage_outcome",
+    "ohmygame_card_id",
+    "ohmygame_project_dir",
+    "ohmygame_project_name",
+    "canvas_board_id",
+    "chat_id",
+    "chat_agent",
+    "chat_model",
+    "chat_effort",
+    "chat_mode",
+    "connected_plugins",
+    "last_prompt",
+    "last_attachments",
+    "last_plan_mode",
+    "latest_backup",
+    "backup_history",
+    "old_project_dir",
+    "migration_mode",
+    "old_project_retired",
+    "server_lan_ip",
+    "browser_url",
+    "browser_access_method",
+    "paired_devices",
+    "browser_access_status",
+    "browser_access_verified_at",
+    "compatibility_status",
+    "environment_status",
+    "media_provider_status",
+)
+
+OHMYGAME_HANDOFF_METADATA_KEYS: tuple[str, ...] = tuple(
+    k for k in STAGE_METADATA_KEYS if k not in {"project_dir", "board"}
+)
+
+_PROJECT_PERSIST_KEYS: tuple[str, ...] = (
+    "project_classification",
+    "design_ui_path",
+    "ohmygame_stage_outcome",
+    "ohmygame_card_id",
+    "ohmygame_project_dir",
+    "ohmygame_project_name",
+    "skip_reason",
+    "old_project_dir",
+    "migration_mode",
+    "old_project_retired",
+)
+
 _MD_LINK_RE = re.compile(r"\[[^\]]+\]\([^)]+\)")
+_META_COMMENT_RE = re.compile(r"\n?<!-- superpowers-meta:\s*(\{[\s\S]*?\})\s*-->\s*$")
+
+
+def _normalize_stage(stage: str | None) -> str:
+    raw = str(stage or "").strip().lower()
+    if not raw:
+        return "brainstorming"
+    if raw not in _SUPPORTED_STAGES:
+        raise ValueError(
+            f"Unsupported stage {stage!r}. Expected one of: brainstorming, ohmygame-design, planning."
+        )
+    return raw
+
+
+def _normalize_classification(value: Any) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip().lower()
+    if not raw:
+        return None
+    if raw not in _VALID_CLASSIFICATIONS:
+        raise ValueError(
+            f"Unsupported project_classification {value!r}. Expected one of: designed, non-designed, unknown."
+        )
+    return raw
+
+
+def _stage_label(stage: str) -> str:
+    if stage == "planning":
+        return "Planning"
+    if stage == "ohmygame-design":
+        return "OhMyGame Design"
+    return "Brainstorming"
+
+
+def _extract_stage_metadata(body: str) -> dict[str, Any]:
+    m = _META_COMMENT_RE.search(body or "")
+    if not m:
+        return {}
+    try:
+        parsed = json.loads(m.group(1))
+        return state.strip_secret_fields(parsed) if isinstance(parsed, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _strip_stage_metadata_comment(body: str) -> str:
+    return _META_COMMENT_RE.sub("", body or "")
+
+
+def _collect_metadata_updates(args: dict[str, Any], *, project_dir: str | Path | None = None) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    for key in STAGE_METADATA_KEYS:
+        if key not in args or args[key] is None:
+            continue
+        val = args[key]
+        if key == "project_classification":
+            norm_cls = _normalize_classification(val)
+            if norm_cls is not None:
+                updates[key] = norm_cls
+            continue
+        if key == "design_status":
+            ds = str(val).strip().lower()
+            if ds and ds not in _VALID_OHMYGAME_STATES:
+                raise ValueError(
+                    f"Unsupported design_status {val!r}. Expected one of: {', '.join(sorted(_VALID_OHMYGAME_STATES))}."
+                )
+            if ds:
+                updates[key] = ds
+            continue
+        if key == "migration_mode":
+            mm = str(val).strip().lower()
+            if mm and mm not in _VALID_MIGRATION_MODES:
+                raise ValueError(
+                    f"Unsupported migration_mode {val!r}. Expected one of: transfer_and_adapt, new_codebase."
+                )
+            if mm:
+                updates[key] = mm
+            continue
+        if key == "browser_access_method":
+            bm = str(val).strip().lower()
+            if bm and bm not in _VALID_BROWSER_METHODS:
+                raise ValueError(
+                    f"Unsupported browser_access_method {val!r}. Expected one of: lan_pair, none."
+                )
+            if bm:
+                updates[key] = bm
+            continue
+        if key in {"ohmygame_project_dir", "project_dir", "idea_path", "design_ui_path", "spec_path"}:
+            s = str(val).strip()
+            if s:
+                if project_dir and not Path(s).expanduser().is_absolute():
+                    updates[key] = str(_resolve_file_path(s, project_dir))
+                else:
+                    updates[key] = str(Path(s).expanduser().resolve())
+            continue
+        updates[key] = state.strip_secret_fields(val)
+    return updates
+
+
+def _merge_metadata(existing: dict[str, Any] | None, updates: dict[str, Any] | None) -> dict[str, Any]:
+    merged: dict[str, Any] = dict(state.strip_secret_fields(existing or {}))
+    for k, v in (updates or {}).items():
+        if v is None or state.is_secret_key(k):
+            continue
+        merged[k] = state.strip_secret_fields(v)
+    return merged
+
+
+def _sync_project_metadata(project_dir: str | Path, meta: dict[str, Any]) -> None:
+    payload = {k: meta[k] for k in _PROJECT_PERSIST_KEYS if k in meta and meta[k] is not None}
+    if payload:
+        try:
+            state.update_project_metadata(project_dir, payload)
+        except Exception:
+            pass
 
 
 def _extract_existing_link(body: str, label: str) -> str:
@@ -229,7 +483,8 @@ def _extract_existing_links(body: str, label: str) -> list[str]:
 
 
 def _extract_existing_summary(body: str) -> str:
-    m = re.search(r"(?ms)^### Task Understanding & Decisions\s*\n([\s\S]*)$", body or "")
+    clean = _strip_stage_metadata_comment(body)
+    m = re.search(r"(?ms)^### Task Understanding & Decisions\s*\n([\s\S]*)$", clean)
     return m.group(1).strip() if m else ""
 
 
@@ -305,13 +560,17 @@ def _render_stage_body(
     idea_link: str,
     project_dir: str,
     summary: str,
+    design_ui_link: str = "",
     spec_link: str = "",
     plan_link: str = "",
     extra_links: list[str] | None = None,
     handoff_links: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
     completed: bool = False,
+    skipped: bool = False,
 ) -> str:
-    stage_norm = "planning" if stage == "planning" else "brainstorming"
+    stage_norm = _normalize_stage(stage)
+    clean_meta = state.strip_secret_fields(dict(metadata or {}))
     if stage_norm == "planning":
         banner = "**SPECIAL PLANNING MILESTONE CARD — DO NOT PROCESS WITH WORKERS OR CALLING MOM**"
         status_line = (
@@ -320,6 +579,15 @@ def _render_stage_body(
             else "Interactive planning session running in regular Hermes chat (human milestone only — not processed by workers)."
         )
         default_summary = "_Interactive planning in progress in Hermes chat._"
+    elif stage_norm == "ohmygame-design":
+        banner = "**SPECIAL OHMYGAME DESIGN CARD — DO NOT PROCESS WITH WORKERS OR CALLING MOM**"
+        if skipped:
+            status_line = "Interactive OhMyGame graphical design stage skipped. Skip reason and handoff references are recorded below."
+        elif completed:
+            status_line = "Interactive OhMyGame graphical design completed and approved. DESIGN_UI.MD and references are linked below."
+        else:
+            status_line = "Interactive OhMyGame graphical design session running in Hermes chat + browser (human milestone only — not processed by workers)."
+        default_summary = "_OhMyGame graphical design in progress._"
     else:
         banner = "**SPECIAL BRAINSTORMING CARD — DO NOT PROCESS WITH WORKERS OR CALLING MOM**"
         status_line = (
@@ -336,20 +604,44 @@ def _render_stage_body(
         f"- **Idea & Q/A Log:** {idea_link}",
         f"- **Project Root:** `{project_dir}`",
     ]
+    omg_dir = str(clean_meta.get("ohmygame_project_dir") or "").strip()
+    if omg_dir and (stage_norm == "ohmygame-design" or omg_dir != project_dir):
+        lines.append(f"- **OhMyGame Working Directory:** `{omg_dir}`")
+    if design_ui_link:
+        lines.append(f"- **Graphical Design (UI):** {design_ui_link}")
     if spec_link:
         lines.append(f"- **Design Spec:** {spec_link}")
     if plan_link:
         lines.append(f"- **Implementation Plan:** {plan_link}")
+    if clean_meta.get("old_project_dir"):
+        lines.append(f"- **Legacy Project Source:** `{clean_meta['old_project_dir']}`")
+    if clean_meta.get("canvas_board_id"):
+        lines.append(f"- **OhMyGame Canvas Board:** `{clean_meta['canvas_board_id']}`")
+    if clean_meta.get("chat_id"):
+        lines.append(f"- **OhMyGame Chat ID:** `{clean_meta['chat_id']}`")
+    if clean_meta.get("browser_url"):
+        lines.append(f"- **Browser Review URL:** {clean_meta['browser_url']}")
+    if clean_meta.get("ohmygame_stage_outcome") and stage_norm == "planning":
+        lines.append(f"- **OhMyGame Stage Outcome:** `{clean_meta['ohmygame_stage_outcome']}`")
+    if clean_meta.get("skip_reason"):
+        lines.append(f"- **Skip Reason:** {clean_meta['skip_reason']}")
     if extra_links:
         lines.append(f"- **Additional Files:** {', '.join(extra_links)}")
     if handoff_links:
         lines.append(f"- **Session Handoffs:** {', '.join(handoff_links)}")
     lines.extend(["", "### Task Understanding & Decisions", summary.strip() or default_summary])
+    if clean_meta:
+        lines.extend(["", f"<!-- superpowers-meta: {json.dumps(clean_meta, sort_keys=True)} -->"])
     return "\n".join(lines) + "\n"
 
 
 def _detect_stage_from_title(title: str | None) -> str:
-    return "planning" if "[planning]" in (title or "").lower() else "brainstorming"
+    low = (title or "").lower()
+    if "[planning]" in low:
+        return "planning"
+    if "[ohmygame-design]" in low:
+        return "ohmygame-design"
+    return "brainstorming"
 
 
 def _extract_topic_from_title(title: str | None) -> str:
@@ -358,7 +650,8 @@ def _extract_topic_from_title(title: str | None) -> str:
 
 
 def _find_active_stage_card(conn: Any, stage: str) -> Any | None:
-    tag = f"[{stage.lower()}]"
+    stage_norm = _normalize_stage(stage)
+    tag = f"[{stage_norm}]"
     for task in _hermes.list_tasks(conn):
         if task.status in {"done", "archived"}:
             continue
@@ -367,22 +660,264 @@ def _find_active_stage_card(conn: Any, stage: str) -> Any | None:
     return None
 
 
-def start_brainstorm_card(
+def _spawn_or_reuse_ohmygame_card(
+    conn: Any,
     *,
     topic: str,
+    project_dir: str,
+    resolved_board: str | None,
+    parent_task_id: str,
+    idea_link: str,
+    extra_links: list[str],
+    handoff_links: list[str],
+    design_ui_path: str | None = None,
+    ohmygame_project_dir: str | None = None,
+    extra_meta: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    routes = config.read_calling_mom_routes()
+    human_marker = routes["human_marker"] or "[human]"
+    local_marker = routes["local_only_marker"] or "[local-only]"
+    proj = Path(project_dir).expanduser().resolve()
+    att_dir = attachments_dir(proj)
+    target_idea = (att_dir / "IDEA.MD").resolve()
+    target_design_ui = (
+        Path(design_ui_path).expanduser().resolve()
+        if design_ui_path
+        else (att_dir / "DESIGN_UI.MD").resolve()
+    )
+    ensure_design_ui_file(target_design_ui, topic)
+    omg_dir = (
+        Path(ohmygame_project_dir).expanduser().resolve()
+        if ohmygame_project_dir
+        else proj
+    )
+    effective_board = resolved_board or _hermes.current_board() or "default"
+
+    existing_omg = _find_active_stage_card(conn, "ohmygame-design")
+    if existing_omg is not None:
+        existing_meta = _extract_stage_metadata(existing_omg.body or "")
+        return existing_omg.id, {
+            "task_id": existing_omg.id,
+            "stage": "ohmygame-design",
+            "title": existing_omg.title,
+            "board": effective_board,
+            "project_dir": str(proj),
+            "ohmygame_project_dir": str(existing_meta.get("ohmygame_project_dir") or omg_dir),
+            "idea_path": str(existing_meta.get("idea_path") or target_idea),
+            "design_ui_path": str(existing_meta.get("design_ui_path") or target_design_ui),
+            "reused": True,
+        }
+
+    omg_meta = _merge_metadata(
+        {
+            "project_dir": str(proj),
+            "board": effective_board,
+            "project_classification": "designed",
+            "idea_path": str(target_idea),
+            "design_ui_path": str(target_design_ui),
+            "ohmygame_project_dir": str(omg_dir),
+            "design_status": "in_progress",
+            "approval_status": "pending",
+        },
+        extra_meta,
+    )
+    omg_title = f"[ohmygame-design] {human_marker} {local_marker} {topic}"
+    omg_body = _render_stage_body(
+        stage="ohmygame-design",
+        idea_link=idea_link or _file_link(str(target_idea)),
+        project_dir=str(proj),
+        design_ui_link=_file_link(str(target_design_ui)),
+        summary="Brainstorming approved for a designed project. Interactive OhMyGame graphical design in progress.",
+        extra_links=extra_links,
+        handoff_links=handoff_links,
+        metadata=omg_meta,
+        completed=False,
+    )
+    omg_card_id = _hermes.create_card(
+        conn,
+        title=omg_title,
+        body=omg_body,
+        assignee=None,
+        parents=[parent_task_id],
+        created_by="user",
+        initial_status="blocked",
+        block_kind="needs_input",
+        block_reason="Interactive OhMyGame graphical design in progress in Hermes chat + browser — do NOT dispatch to workers or Calling Mom.",
+        board=resolved_board,
+    )
+    _sync_project_metadata(proj, omg_meta)
+    return omg_card_id, {
+        "task_id": omg_card_id,
+        "stage": "ohmygame-design",
+        "title": omg_title,
+        "board": effective_board,
+        "project_dir": str(proj),
+        "ohmygame_project_dir": str(omg_dir),
+        "idea_path": str(target_idea),
+        "design_ui_path": str(target_design_ui),
+        "reused": False,
+    }
+
+
+def _spawn_or_reuse_planning_card(
+    conn: Any,
+    *,
+    topic: str,
+    project_dir: str,
+    resolved_board: str | None,
+    parent_task_id: str,
+    idea_link: str,
+    spec_path: str | None,
+    plan_path: str | None,
+    spec_link: str,
+    plan_link: str,
+    extra_links: list[str],
+    handoff_links: list[str],
+    handoff_inputs: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    routes = config.read_calling_mom_routes()
+    human_marker = routes["human_marker"] or "[human]"
+    local_marker = routes["local_only_marker"] or "[local-only]"
+    proj = Path(project_dir).expanduser().resolve()
+    att_dir = attachments_dir(proj)
+    target_idea = (att_dir / "IDEA.MD").resolve()
+    next_design_path = (
+        Path(spec_path).expanduser().resolve()
+        if spec_path
+        else (att_dir / "DESIGN.MD").resolve()
+    )
+    next_plan_path = (
+        Path(plan_path).expanduser().resolve()
+        if plan_path
+        else (att_dir / "PLAN.MD").resolve()
+    )
+    ensure_design_file(next_design_path, topic)
+    ensure_plan_file(next_plan_path, topic)
+    next_spec_link = spec_link or _file_link(str(next_design_path))
+    next_plan_link = plan_link or _file_link(str(next_plan_path))
+    effective_board = resolved_board or _hermes.current_board() or "default"
+
+    inputs = dict(handoff_inputs or {})
+    outcome = str(inputs.get("ohmygame_stage_outcome") or "not_applicable")
+    design_ui_path = str(inputs.get("design_ui_path") or "").strip()
+    design_ui_link = _file_link(design_ui_path) if design_ui_path else ""
+
+    plan_meta = _merge_metadata(
+        {
+            "project_dir": str(proj),
+            "board": effective_board,
+            "idea_path": str(inputs.get("idea_path") or target_idea),
+            "spec_path": str(next_design_path),
+            "ohmygame_stage_outcome": outcome,
+        },
+        {
+            k: inputs.get(k)
+            for k in (
+                "project_classification",
+                "design_ui_path",
+                "ohmygame_card_id",
+                "ohmygame_project_dir",
+                "skip_reason",
+                "old_project_dir",
+                "migration_mode",
+                "old_project_retired",
+            )
+            if inputs.get(k) is not None
+        },
+    )
+
+    existing_plan = _find_active_stage_card(conn, "planning")
+    if existing_plan is not None:
+        card_id = existing_plan.id
+        plan_title = existing_plan.title
+        reused = True
+    else:
+        plan_title = f"[planning] {human_marker} {local_marker} {topic}"
+        if outcome == "approved":
+            plan_summary = "OhMyGame graphical design approved (DESIGN_UI.MD). Interactive architecture & planning in progress in Hermes chat."
+        elif outcome == "skipped":
+            reason = str(inputs.get("skip_reason") or "").strip()
+            plan_summary = (
+                f"OhMyGame graphical design skipped ({reason}). Interactive design & planning in progress in Hermes chat."
+                if reason
+                else "OhMyGame graphical design skipped. Interactive design & planning in progress in Hermes chat."
+            )
+        else:
+            plan_summary = "Brainstorming approved. Interactive design & planning session in progress in Hermes chat."
+        plan_body = _render_stage_body(
+            stage="planning",
+            idea_link=idea_link or _file_link(str(target_idea)),
+            project_dir=str(proj),
+            design_ui_link=design_ui_link,
+            summary=plan_summary,
+            spec_link=next_spec_link,
+            plan_link=next_plan_link,
+            extra_links=extra_links,
+            handoff_links=handoff_links,
+            metadata=plan_meta,
+            completed=False,
+        )
+        card_id = _hermes.create_card(
+            conn,
+            title=plan_title,
+            body=plan_body,
+            assignee=None,
+            parents=[parent_task_id],
+            created_by="user",
+            initial_status="blocked",
+            block_kind="needs_input",
+            block_reason="Interactive design & planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
+            board=resolved_board,
+        )
+        reused = False
+
+    card_info: dict[str, Any] = {
+        "task_id": card_id,
+        "stage": "planning",
+        "title": plan_title,
+        "board": effective_board,
+        "idea_path": str(inputs.get("idea_path") or target_idea),
+        "design_path": str(next_design_path),
+        "plan_path": str(next_plan_path),
+        "ohmygame_stage_outcome": outcome,
+        "reused": reused,
+    }
+    for key in (
+        "design_ui_path",
+        "ohmygame_card_id",
+        "ohmygame_project_dir",
+        "skip_reason",
+        "old_project_dir",
+        "migration_mode",
+        "old_project_retired",
+    ):
+        if key in inputs and inputs[key] is not None:
+            card_info[key] = inputs[key]
+    return card_id, card_info
+
+
+def start_brainstorm_card(
+    *,
+    topic: str = "",
     stage: str = "brainstorming",
     project_dir: str | None = None,
     idea_path: str | None = None,
+    design_ui_path: str | None = None,
     spec_path: str | None = None,
     plan_path: str | None = None,
     attachments: list[str] | None = None,
     summary: str = "",
     parent_task_id: str | None = None,
     board: str | None = None,
+    project_classification: str | None = None,
+    ohmygame_project_dir: str | None = None,
+    extra_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ensure the project Kanban board exists and create (or reuse) a protected chat milestone card."""
-    stage_norm = "planning" if str(stage or "").strip().lower() == "planning" else "brainstorming"
-    clean_topic = (topic or "").strip() or "New Superpowers Session"
+    stage_norm = _normalize_stage(stage)
+    default_topic = "OhMyGame Design" if stage_norm == "ohmygame-design" else "New Superpowers Session"
+    clean_topic = (topic or "").strip() or default_topic
+    norm_classification = _normalize_classification(project_classification)
     routes = config.read_calling_mom_routes()
     proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
     if is_hermes_internal_dir(proj):
@@ -402,9 +937,29 @@ def start_brainstorm_card(
     )
     ensure_idea_file(target_idea, clean_topic, summary)
 
+    stored_proj_meta = state.get_project_metadata(proj)
+    target_design_ui: Path | None = None
     target_design: Path | None = None
     target_plan: Path | None = None
-    if stage_norm == "planning":
+    resolved_omg_dir: Path | None = None
+
+    if stage_norm == "ohmygame-design":
+        target_design_ui = (
+            Path(design_ui_path).expanduser().resolve()
+            if design_ui_path
+            else (att_dir / "DESIGN_UI.MD").resolve()
+        )
+        ensure_design_ui_file(target_design_ui, clean_topic, summary)
+        resolved_omg_dir = (
+            Path(ohmygame_project_dir).expanduser().resolve()
+            if ohmygame_project_dir
+            else proj
+        )
+        if spec_path:
+            target_design = Path(spec_path).expanduser().resolve()
+        if plan_path:
+            target_plan = Path(plan_path).expanduser().resolve()
+    elif stage_norm == "planning":
         target_design = (
             Path(spec_path).expanduser().resolve()
             if spec_path
@@ -417,10 +972,54 @@ def start_brainstorm_card(
         )
         ensure_design_file(target_design, clean_topic, summary)
         ensure_plan_file(target_plan, clean_topic, summary)
-    elif spec_path:
-        target_design = Path(spec_path).expanduser().resolve()
-    if stage_norm != "planning" and plan_path:
-        target_plan = Path(plan_path).expanduser().resolve()
+        cand_ui = design_ui_path or stored_proj_meta.get("design_ui_path")
+        if cand_ui:
+            target_design_ui = Path(str(cand_ui)).expanduser().resolve()
+    else:
+        if design_ui_path:
+            target_design_ui = Path(design_ui_path).expanduser().resolve()
+        if spec_path:
+            target_design = Path(spec_path).expanduser().resolve()
+        if plan_path:
+            target_plan = Path(plan_path).expanduser().resolve()
+
+    base_meta: dict[str, Any] = {}
+    if stage_norm == "ohmygame-design":
+        base_meta.update({
+            "project_dir": str(proj),
+            "board": resolved_board,
+            "idea_path": str(target_idea),
+            "design_ui_path": str(target_design_ui),
+            "ohmygame_project_dir": str(resolved_omg_dir),
+            "design_status": "in_progress",
+            "approval_status": "pending",
+        })
+        if target_design:
+            base_meta["spec_path"] = str(target_design)
+    elif stage_norm == "planning":
+        for k in (
+            "project_classification",
+            "design_ui_path",
+            "ohmygame_stage_outcome",
+            "ohmygame_card_id",
+            "ohmygame_project_dir",
+            "skip_reason",
+            "old_project_dir",
+            "migration_mode",
+            "old_project_retired",
+        ):
+            if stored_proj_meta.get(k) is not None:
+                base_meta[k] = stored_proj_meta[k]
+        if target_design_ui:
+            base_meta["design_ui_path"] = str(target_design_ui)
+    if norm_classification is not None:
+        base_meta["project_classification"] = norm_classification
+    card_meta = _merge_metadata(base_meta, extra_meta)
+    if stage_norm == "ohmygame-design":
+        card_meta["board"] = resolved_board
+        card_meta["project_dir"] = str(proj)
+        if "ohmygame_project_dir" not in card_meta:
+            card_meta["ohmygame_project_dir"] = str(resolved_omg_dir or proj)
 
     human_marker = routes["human_marker"] or "[human]"
     local_marker = routes["local_only_marker"] or "[local-only]"
@@ -434,21 +1033,26 @@ def start_brainstorm_card(
         stage=stage_norm,
         idea_link=_file_link(str(target_idea)),
         project_dir=str(proj),
+        design_ui_link=_file_link(str(target_design_ui)) if target_design_ui else "",
         summary=summary,
         spec_link=_file_link(str(target_design)) if target_design else "",
         plan_link=_file_link(str(target_plan)) if target_plan else "",
         extra_links=extra_links,
         handoff_links=handoff_links,
+        metadata=card_meta or None,
         completed=False,
     )
-    block_reason = (
-        "Interactive design & planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
-        if stage_norm == "planning"
-        else "Interactive brainstorming in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
-    )
+    if stage_norm == "planning":
+        block_reason = "Interactive design & planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
+    elif stage_norm == "ohmygame-design":
+        block_reason = "Interactive OhMyGame graphical design in progress in Hermes chat + browser — do NOT dispatch to workers or Calling Mom."
+    else:
+        block_reason = "Interactive brainstorming in progress in Hermes chat — do NOT dispatch to workers or Calling Mom."
+
     with _hermes.connect_board(resolved_board) as conn:
         existing = _find_active_stage_card(conn, stage_norm)
         if existing is not None:
+            existing_meta = _extract_stage_metadata(existing.body or "")
             out: dict[str, Any] = {
                 "ok": True,
                 "task_id": existing.id,
@@ -456,11 +1060,20 @@ def start_brainstorm_card(
                 "board_created": board_created,
                 "reused": True,
                 "stage": stage_norm,
+                "project_dir": str(proj),
                 "idea_path": str(target_idea),
                 "inbox_path": str(inbox_path),
                 "inbox_files": inbox_files,
                 "title": existing.title,
             }
+            if stage_norm == "ohmygame-design":
+                out["ohmygame_project_dir"] = str(existing_meta.get("ohmygame_project_dir") or resolved_omg_dir or proj)
+                out["design_ui_path"] = str(existing_meta.get("design_ui_path") or target_design_ui)
+                out["design_status"] = str(existing_meta.get("design_status") or "in_progress")
+                out["approval_status"] = str(existing_meta.get("approval_status") or "pending")
+                out["metadata"] = existing_meta
+            elif target_design_ui:
+                out["design_ui_path"] = str(target_design_ui)
             if target_design:
                 out["design_path"] = str(target_design)
             if target_plan:
@@ -479,6 +1092,8 @@ def start_brainstorm_card(
             block_reason=block_reason,
             board=resolved_board,
         )
+    if card_meta:
+        _sync_project_metadata(proj, card_meta)
     out = {
         "ok": True,
         "task_id": task_id,
@@ -486,11 +1101,20 @@ def start_brainstorm_card(
         "board_created": board_created,
         "reused": False,
         "stage": stage_norm,
+        "project_dir": str(proj),
         "idea_path": str(target_idea),
         "inbox_path": str(inbox_path),
         "inbox_files": inbox_files,
         "title": title,
     }
+    if stage_norm == "ohmygame-design":
+        out["ohmygame_project_dir"] = str(card_meta.get("ohmygame_project_dir") or resolved_omg_dir or proj)
+        out["design_ui_path"] = str(target_design_ui)
+        out["design_status"] = str(card_meta.get("design_status") or "in_progress")
+        out["approval_status"] = str(card_meta.get("approval_status") or "pending")
+        out["metadata"] = card_meta
+    elif target_design_ui:
+        out["design_ui_path"] = str(target_design_ui)
     if target_design:
         out["design_path"] = str(target_design)
     if target_plan:
@@ -504,19 +1128,28 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
     board = args.get("board") or None
     try:
         if action == "start":
+            proj_hint = args.get("project_dir")
+            extra_meta = _collect_metadata_updates(args, project_dir=proj_hint)
             res = start_brainstorm_card(
-                topic=str(args.get("topic") or "New Superpowers Session"),
-                stage=str(args.get("stage") or "brainstorming"),
-                project_dir=args.get("project_dir"),
+                topic=str(args.get("topic") or ""),
+                stage=str(args.get("stage") or ""),
+                project_dir=proj_hint,
                 idea_path=args.get("idea_path"),
+                design_ui_path=args.get("design_ui_path"),
                 spec_path=args.get("spec_path"),
                 plan_path=args.get("plan_path"),
                 attachments=args.get("attachments"),
                 summary=str(args.get("summary") or ""),
                 parent_task_id=args.get("parent_task_id"),
                 board=board,
+                project_classification=args.get("project_classification"),
+                ohmygame_project_dir=args.get("ohmygame_project_dir"),
+                extra_meta=extra_meta,
             )
             return json.dumps(res)
+
+        if action not in {"update", "complete", "skip"}:
+            return json.dumps({"ok": False, "error": f"Unknown action: {action!r}"})
 
         task_id = str(args.get("task_id") or "").strip()
         if not task_id:
@@ -533,13 +1166,37 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
 
             stage = _detect_stage_from_title(task.title)
             existing_body = task.body or ""
+            existing_meta = _extract_stage_metadata(existing_body)
+            effective_board = resolved_board or str(existing_meta.get("board") or "") or _hermes.current_board() or "default"
+
+            project_match = re.search(r"(?m)^- \*\*Project Root:\*\* `([^`]+)`$", existing_body)
+            project_dir = str(
+                Path(args["project_dir"]).expanduser().resolve()
+                if args.get("project_dir")
+                else (
+                    existing_meta.get("project_dir")
+                    or (project_match.group(1) if project_match else Path.cwd().resolve())
+                )
+            )
+            incoming_meta = _collect_metadata_updates(args, project_dir=project_dir)
+            # Never let a Kanban board arg overwrite canvas_board_id or vice-versa; always anchor board to Kanban board.
+            merged_meta = _merge_metadata(existing_meta, incoming_meta)
+            if stage == "ohmygame-design" or merged_meta:
+                merged_meta["board"] = effective_board
+                merged_meta["project_dir"] = project_dir
+                if stage == "ohmygame-design" and "ohmygame_project_dir" not in merged_meta:
+                    merged_meta["ohmygame_project_dir"] = project_dir
+
             idea_link = (
                 _file_link(args["idea_path"])
                 if args.get("idea_path")
                 else _extract_existing_link(existing_body, "Idea & Q/A Log") or "`IDEA.MD`"
             )
-            project_match = re.search(r"(?m)^- \*\*Project Root:\*\* `([^`]+)`$", existing_body)
-            project_dir = str(args.get("project_dir") or (project_match.group(1) if project_match else Path.cwd()))
+            design_ui_link = (
+                _file_link(args["design_ui_path"])
+                if args.get("design_ui_path")
+                else _extract_existing_link(existing_body, "Graphical Design (UI)")
+            )
             spec_link = (
                 _file_link(args["spec_path"])
                 if args.get("spec_path")
@@ -562,15 +1219,23 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
             summary = str(args.get("summary") or "").strip()
 
             if action == "update":
+                if stage == "ohmygame-design":
+                    ds = str(merged_meta.get("design_status") or "in_progress")
+                    if ds not in {"in_progress", "awaiting_approval"}:
+                        ds = "in_progress"
+                    merged_meta["design_status"] = ds
+                    merged_meta.setdefault("approval_status", "pending")
                 new_body = _render_stage_body(
                     stage=stage,
                     idea_link=idea_link,
                     project_dir=project_dir,
+                    design_ui_link=design_ui_link,
                     summary=summary or _extract_existing_summary(existing_body),
                     spec_link=spec_link,
                     plan_link=plan_link,
                     extra_links=extra_links,
                     handoff_links=handoff_links,
+                    metadata=merged_meta or None,
                     completed=False,
                 )
                 _hermes.update_card(conn, task_id, body=new_body)
@@ -581,96 +1246,358 @@ def handle_brainstorm_card(args: dict[str, Any] | None, **_: Any) -> str:
                         reason=f"Interactive {stage} in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
                         kind="needs_input",
                     )
-                return json.dumps({"ok": True, "task_id": task_id, "stage": stage, "status": "blocked"})
+                if merged_meta:
+                    _sync_project_metadata(project_dir, merged_meta)
+                out_upd: dict[str, Any] = {
+                    "ok": True,
+                    "task_id": task_id,
+                    "board": effective_board,
+                    "stage": stage,
+                    "status": "blocked",
+                    "metadata": merged_meta,
+                }
+                if stage == "ohmygame-design":
+                    out_upd["design_status"] = merged_meta.get("design_status")
+                    out_upd["approval_status"] = merged_meta.get("approval_status")
+                if merged_meta.get("project_classification"):
+                    out_upd["project_classification"] = merged_meta["project_classification"]
+                return json.dumps(out_upd)
 
-            if action == "complete":
-                label = "Planning" if stage == "planning" else "Brainstorming"
-                new_body = _render_stage_body(
-                    stage=stage,
-                    idea_link=idea_link,
-                    project_dir=project_dir,
-                    summary=summary or _extract_existing_summary(existing_body) or f"{label} finished and approved.",
-                    spec_link=spec_link,
-                    plan_link=plan_link,
-                    extra_links=extra_links,
-                    handoff_links=handoff_links,
-                    completed=True,
+            if action == "skip":
+                if stage != "ohmygame-design":
+                    return json.dumps({
+                        "ok": False,
+                        "error": f"action='skip' is only supported for stage='ohmygame-design' (got {stage!r}).",
+                    })
+                prev_status = str(existing_meta.get("design_status") or "").lower()
+                if task.status == "done" and prev_status == "approved":
+                    return json.dumps({
+                        "ok": False,
+                        "error": f"Stage card {task_id!r} is already approved and cannot be skipped.",
+                    })
+
+                already_skipped = task.status == "done" and prev_status == "skipped"
+                skip_reason = (
+                    str(args.get("skip_reason") or "").strip()
+                    or str(existing_meta.get("skip_reason") or "").strip()
+                    or summary
+                    or "Skipped by user"
                 )
-                _hermes.update_card(conn, task_id, body=new_body)
-                comment = f"{label} complete. {summary}" if summary else f"{label} complete."
-                _hermes.add_comment(conn, task_id, author="superpowers", body=comment)
-                _hermes.complete_card(conn, task_id, summary=comment)
+                merged_meta["design_status"] = "skipped"
+                merged_meta["approval_status"] = "skipped"
+                merged_meta["skip_reason"] = skip_reason
+                merged_meta["ohmygame_stage_outcome"] = "skipped"
+                merged_meta["ohmygame_card_id"] = task_id
+
+                if not already_skipped:
+                    new_body = _render_stage_body(
+                        stage="ohmygame-design",
+                        idea_link=idea_link,
+                        project_dir=project_dir,
+                        design_ui_link=design_ui_link,
+                        summary=summary or _extract_existing_summary(existing_body) or f"OhMyGame Design skipped: {skip_reason}",
+                        spec_link=spec_link,
+                        plan_link=plan_link,
+                        extra_links=extra_links,
+                        handoff_links=handoff_links,
+                        metadata=merged_meta,
+                        completed=True,
+                        skipped=True,
+                    )
+                    _hermes.update_card(conn, task_id, body=new_body)
+                    comment = f"OhMyGame Design skipped. {skip_reason}"
+                    _hermes.add_comment(conn, task_id, author="superpowers", body=comment)
+                    _hermes.complete_card(conn, task_id, summary=comment)
+                    _sync_project_metadata(project_dir, merged_meta)
 
                 result: dict[str, Any] = {
                     "ok": True,
                     "task_id": task_id,
-                    "stage": stage,
+                    "board": effective_board,
+                    "stage": "ohmygame-design",
                     "status": "done",
+                    "design_status": "skipped",
+                    "approval_status": "skipped",
+                    "skip_reason": skip_reason,
+                    "idempotent": already_skipped,
+                    "metadata": merged_meta,
                 }
                 want_next = args.get("next_stage")
-                should_spawn_planning = (
-                    stage == "brainstorming"
-                    and (want_next is True or (want_next is None and not args.get("plan_path")))
-                )
-                if should_spawn_planning:
-                    topic = _extract_topic_from_title(task.title)
-                    routes = config.read_calling_mom_routes()
-                    human_marker = routes["human_marker"] or "[human]"
-                    local_marker = routes["local_only_marker"] or "[local-only]"
-                    att_dir = attachments_dir(project_dir)
-                    next_design_path = (
-                        Path(args["spec_path"]).expanduser().resolve()
-                        if args.get("spec_path")
-                        else (att_dir / "DESIGN.MD").resolve()
+                if want_next is not False:
+                    handoff_inputs = {
+                        "idea_path": merged_meta.get("idea_path") or str((attachments_dir(project_dir) / "IDEA.MD").resolve()),
+                        "design_ui_path": merged_meta.get("design_ui_path"),
+                        "ohmygame_stage_outcome": "skipped",
+                        "ohmygame_card_id": task_id,
+                        "ohmygame_project_dir": merged_meta.get("ohmygame_project_dir") or project_dir,
+                        "skip_reason": skip_reason,
+                        "project_classification": merged_meta.get("project_classification"),
+                        "old_project_dir": merged_meta.get("old_project_dir"),
+                        "migration_mode": merged_meta.get("migration_mode"),
+                        "old_project_retired": merged_meta.get("old_project_retired"),
+                    }
+                    plan_card_id, plan_card_info = _spawn_or_reuse_planning_card(
+                        conn,
+                        topic=_extract_topic_from_title(task.title),
+                        project_dir=project_dir,
+                        resolved_board=resolved_board,
+                        parent_task_id=task_id,
+                        idea_link=idea_link,
+                        spec_path=args.get("spec_path"),
+                        plan_path=args.get("plan_path"),
+                        spec_link=spec_link,
+                        plan_link=plan_link,
+                        extra_links=extra_links,
+                        handoff_links=handoff_links,
+                        handoff_inputs=handoff_inputs,
                     )
-                    next_plan_path = (
-                        Path(args["plan_path"]).expanduser().resolve()
-                        if args.get("plan_path")
-                        else (att_dir / "PLAN.MD").resolve()
-                    )
-                    ensure_design_file(next_design_path, topic)
-                    ensure_plan_file(next_plan_path, topic)
-                    next_spec_link = spec_link or _file_link(str(next_design_path))
-                    next_plan_link = plan_link or _file_link(str(next_plan_path))
+                    result["next_stage"] = "planning"
+                    result["planning_task_id"] = plan_card_id
+                    result["next_stage_card"] = plan_card_info
+                return json.dumps(result)
 
-                    existing_plan = _find_active_stage_card(conn, "planning")
-                    if existing_plan is not None:
-                        plan_card_id = existing_plan.id
-                        plan_title = existing_plan.title
-                    else:
-                        plan_title = f"[planning] {human_marker} {local_marker} {topic}"
-                        plan_body = _render_stage_body(
-                            stage="planning",
+            if action == "complete":
+                label = _stage_label(stage)
+
+                # --- Stage: brainstorming (supports designed / non-designed / unknown classification) ---
+                if stage == "brainstorming":
+                    stored_proj = state.get_project_metadata(project_dir)
+                    classification = (
+                        _normalize_classification(args.get("project_classification"))
+                        or _normalize_classification(existing_meta.get("project_classification"))
+                        or _normalize_classification(stored_proj.get("project_classification"))
+                    )
+                    if classification == "unknown":
+                        merged_meta["project_classification"] = "unknown"
+                        new_body = _render_stage_body(
+                            stage="brainstorming",
                             idea_link=idea_link,
                             project_dir=project_dir,
-                            summary="Brainstorming approved. Interactive design & planning session in progress in Hermes chat.",
-                            spec_link=next_spec_link,
-                            plan_link=next_plan_link,
+                            design_ui_link=design_ui_link,
+                            summary=summary or _extract_existing_summary(existing_body),
+                            spec_link=spec_link,
+                            plan_link=plan_link,
                             extra_links=extra_links,
                             handoff_links=handoff_links,
+                            metadata=merged_meta,
                             completed=False,
                         )
-                        plan_card_id = _hermes.create_card(
-                            conn,
-                            title=plan_title,
-                            body=plan_body,
-                            assignee=None,
-                            parents=[task_id],
-                            created_by="user",
-                            initial_status="blocked",
-                            block_kind="needs_input",
-                            block_reason="Interactive design & planning in progress in Hermes chat — do NOT dispatch to workers or Calling Mom.",
-                            board=resolved_board,
+                        _hermes.update_card(conn, task_id, body=new_body)
+                        if task.status != "blocked":
+                            _hermes.block_card(
+                                conn,
+                                task_id,
+                                reason="Awaiting human confirmation of project_classification ('designed' or 'non-designed').",
+                                kind="needs_input",
+                            )
+                        _sync_project_metadata(project_dir, merged_meta)
+                        return json.dumps({
+                            "ok": True,
+                            "task_id": task_id,
+                            "board": effective_board,
+                            "stage": "brainstorming",
+                            "status": "blocked",
+                            "project_classification": "unknown",
+                            "requires_human_confirmation": True,
+                            "next_stage": None,
+                            "message": (
+                                "Project classification is 'unknown'. Confirm whether this project is 'designed' "
+                                "(enters ohmygame-design) or 'non-designed' (goes directly to planning), then re-run complete."
+                            ),
+                        })
+
+                    if classification is not None:
+                        merged_meta["project_classification"] = classification
+                        if classification == "non-designed":
+                            merged_meta["ohmygame_stage_outcome"] = "not_applicable"
+
+                    already_done = task.status == "done"
+                    if not already_done:
+                        new_body = _render_stage_body(
+                            stage="brainstorming",
+                            idea_link=idea_link,
+                            project_dir=project_dir,
+                            design_ui_link=design_ui_link,
+                            summary=summary or _extract_existing_summary(existing_body) or f"{label} finished and approved.",
+                            spec_link=spec_link,
+                            plan_link=plan_link,
+                            extra_links=extra_links,
+                            handoff_links=handoff_links,
+                            metadata=merged_meta or None,
+                            completed=True,
                         )
-                    result["planning_task_id"] = plan_card_id
-                    result["next_stage_card"] = {
-                        "task_id": plan_card_id,
-                        "stage": "planning",
-                        "title": plan_title,
-                        "design_path": str(next_design_path),
-                        "plan_path": str(next_plan_path),
+                        _hermes.update_card(conn, task_id, body=new_body)
+                        comment = f"{label} complete. {summary}" if summary else f"{label} complete."
+                        _hermes.add_comment(conn, task_id, author="superpowers", body=comment)
+                        _hermes.complete_card(conn, task_id, summary=comment)
+                        if merged_meta:
+                            _sync_project_metadata(project_dir, merged_meta)
+
+                    result = {
+                        "ok": True,
+                        "task_id": task_id,
+                        "board": effective_board,
+                        "stage": "brainstorming",
+                        "status": "done",
+                        "idempotent": already_done,
                     }
-                return json.dumps(result)
+                    if classification is not None:
+                        result["project_classification"] = classification
+
+                    want_next = args.get("next_stage")
+                    should_spawn_next = want_next is True or (want_next is None and not args.get("plan_path"))
+                    if should_spawn_next:
+                        topic = _extract_topic_from_title(task.title)
+                        if classification == "designed":
+                            omg_card_id, omg_card_info = _spawn_or_reuse_ohmygame_card(
+                                conn,
+                                topic=topic,
+                                project_dir=project_dir,
+                                resolved_board=resolved_board,
+                                parent_task_id=task_id,
+                                idea_link=idea_link,
+                                extra_links=extra_links,
+                                handoff_links=handoff_links,
+                                design_ui_path=args.get("design_ui_path"),
+                                ohmygame_project_dir=args.get("ohmygame_project_dir"),
+                            )
+                            result["next_stage"] = "ohmygame-design"
+                            result["ohmygame_task_id"] = omg_card_id
+                            result["next_stage_card"] = omg_card_info
+                        else:
+                            plan_card_id, plan_card_info = _spawn_or_reuse_planning_card(
+                                conn,
+                                topic=topic,
+                                project_dir=project_dir,
+                                resolved_board=resolved_board,
+                                parent_task_id=task_id,
+                                idea_link=idea_link,
+                                spec_path=args.get("spec_path"),
+                                plan_path=args.get("plan_path"),
+                                spec_link=spec_link,
+                                plan_link=plan_link,
+                                extra_links=extra_links,
+                                handoff_links=handoff_links,
+                                handoff_inputs={
+                                    "project_classification": classification or "non-designed",
+                                    "ohmygame_stage_outcome": "not_applicable",
+                                },
+                            )
+                            result["next_stage"] = "planning"
+                            result["planning_task_id"] = plan_card_id
+                            result["next_stage_card"] = plan_card_info
+                    return json.dumps(result)
+
+                # --- Stage: ohmygame-design ---
+                if stage == "ohmygame-design":
+                    prev_status = str(existing_meta.get("design_status") or "").lower()
+                    if task.status == "done" and prev_status == "skipped":
+                        return json.dumps({
+                            "ok": False,
+                            "error": f"Stage card {task_id!r} was already skipped and cannot be completed as approved.",
+                        })
+                    already_approved = task.status == "done" and prev_status == "approved"
+                    merged_meta["design_status"] = "approved"
+                    merged_meta["approval_status"] = "approved"
+                    merged_meta["ohmygame_stage_outcome"] = "approved"
+                    merged_meta["ohmygame_card_id"] = task_id
+                    if "design_ui_path" not in merged_meta:
+                        merged_meta["design_ui_path"] = str((attachments_dir(project_dir) / "DESIGN_UI.MD").resolve())
+                    if not design_ui_link:
+                        design_ui_link = _file_link(merged_meta["design_ui_path"])
+
+                    if not already_approved:
+                        new_body = _render_stage_body(
+                            stage="ohmygame-design",
+                            idea_link=idea_link,
+                            project_dir=project_dir,
+                            design_ui_link=design_ui_link,
+                            summary=summary or _extract_existing_summary(existing_body) or f"{label} finished and approved.",
+                            spec_link=spec_link,
+                            plan_link=plan_link,
+                            extra_links=extra_links,
+                            handoff_links=handoff_links,
+                            metadata=merged_meta,
+                            completed=True,
+                        )
+                        _hermes.update_card(conn, task_id, body=new_body)
+                        comment = f"{label} complete. {summary}" if summary else f"{label} complete."
+                        _hermes.add_comment(conn, task_id, author="superpowers", body=comment)
+                        _hermes.complete_card(conn, task_id, summary=comment)
+                        _sync_project_metadata(project_dir, merged_meta)
+
+                    result = {
+                        "ok": True,
+                        "task_id": task_id,
+                        "board": effective_board,
+                        "stage": "ohmygame-design",
+                        "status": "done",
+                        "design_status": "approved",
+                        "approval_status": "approved",
+                        "idempotent": already_approved,
+                        "metadata": merged_meta,
+                    }
+                    want_next = args.get("next_stage")
+                    if want_next is not False:
+                        handoff_inputs = {
+                            "idea_path": merged_meta.get("idea_path") or str((attachments_dir(project_dir) / "IDEA.MD").resolve()),
+                            "design_ui_path": merged_meta.get("design_ui_path"),
+                            "ohmygame_stage_outcome": "approved",
+                            "ohmygame_card_id": task_id,
+                            "ohmygame_project_dir": merged_meta.get("ohmygame_project_dir") or project_dir,
+                            "project_classification": merged_meta.get("project_classification") or "designed",
+                            "old_project_dir": merged_meta.get("old_project_dir"),
+                            "migration_mode": merged_meta.get("migration_mode"),
+                            "old_project_retired": merged_meta.get("old_project_retired"),
+                        }
+                        plan_card_id, plan_card_info = _spawn_or_reuse_planning_card(
+                            conn,
+                            topic=_extract_topic_from_title(task.title),
+                            project_dir=project_dir,
+                            resolved_board=resolved_board,
+                            parent_task_id=task_id,
+                            idea_link=idea_link,
+                            spec_path=args.get("spec_path"),
+                            plan_path=args.get("plan_path"),
+                            spec_link=spec_link,
+                            plan_link=plan_link,
+                            extra_links=extra_links,
+                            handoff_links=handoff_links,
+                            handoff_inputs=handoff_inputs,
+                        )
+                        result["next_stage"] = "planning"
+                        result["planning_task_id"] = plan_card_id
+                        result["next_stage_card"] = plan_card_info
+                    return json.dumps(result)
+
+                # --- Stage: planning ---
+                already_done = task.status == "done"
+                if not already_done:
+                    new_body = _render_stage_body(
+                        stage="planning",
+                        idea_link=idea_link,
+                        project_dir=project_dir,
+                        design_ui_link=design_ui_link,
+                        summary=summary or _extract_existing_summary(existing_body) or f"{label} finished and approved.",
+                        spec_link=spec_link,
+                        plan_link=plan_link,
+                        extra_links=extra_links,
+                        handoff_links=handoff_links,
+                        metadata=merged_meta or None,
+                        completed=True,
+                    )
+                    _hermes.update_card(conn, task_id, body=new_body)
+                    comment = f"{label} complete. {summary}" if summary else f"{label} complete."
+                    _hermes.add_comment(conn, task_id, author="superpowers", body=comment)
+                    _hermes.complete_card(conn, task_id, summary=comment)
+                return json.dumps({
+                    "ok": True,
+                    "task_id": task_id,
+                    "board": effective_board,
+                    "stage": "planning",
+                    "status": "done",
+                    "idempotent": already_done,
+                })
 
         return json.dumps({"ok": False, "error": f"Unknown action: {action!r}"})
     except Exception as exc:
@@ -685,8 +1612,9 @@ def attach_handoff_to_card(
     active_card_id: str = "",
     key_files: list[str] | tuple[str, ...] | None = None,
     summary: str = "",
+    metadata: dict[str, Any] | None = None,
 ) -> str | None:
-    """Attach a saved ``HANDOFF-*.md`` link (and any extra stage files like AUDIT.md) onto the active milestone card."""
+    """Attach a saved ``HANDOFF-*.md`` link (and any extra stage files/metadata) onto the active milestone card."""
     if not _hermes.has_kanban_db():
         return None
     proj = Path(project_dir).expanduser().resolve()
@@ -700,15 +1628,30 @@ def attach_handoff_to_card(
         with _hermes.connect_board(resolved_board) as conn:
             task = _hermes.get_task(conn, active_card_id) if active_card_id else None
             if task is None:
-                task = _find_active_stage_card(conn, "planning") or _find_active_stage_card(conn, "brainstorming")
+                task = (
+                    _find_active_stage_card(conn, "planning")
+                    or _find_active_stage_card(conn, "ohmygame-design")
+                    or _find_active_stage_card(conn, "brainstorming")
+                )
             if task is None:
                 return None
 
             stage = _detect_stage_from_title(task.title)
             existing_body = task.body or ""
+            existing_meta = _extract_stage_metadata(existing_body)
+            incoming_meta = _collect_metadata_updates(dict(metadata or {}), project_dir=proj) if metadata else {}
+            merged_meta = _merge_metadata(existing_meta, incoming_meta)
+            if stage == "ohmygame-design" or merged_meta:
+                effective_board = resolved_board or str(merged_meta.get("board") or "") or _hermes.current_board() or "default"
+                merged_meta["board"] = effective_board
+                merged_meta["project_dir"] = str(proj)
+
             idea_link = _extract_existing_link(existing_body, "Idea & Q/A Log") or _file_link(
                 str(attachments_dir(proj) / "IDEA.MD")
             )
+            design_ui_link = _extract_existing_link(existing_body, "Graphical Design (UI)")
+            if not design_ui_link and merged_meta.get("design_ui_path"):
+                design_ui_link = _file_link(str(merged_meta["design_ui_path"]))
             spec_link = _extract_existing_link(existing_body, "Design Spec")
             plan_link = _extract_existing_link(existing_body, "Implementation Plan")
             extra_links = _merge_links(
@@ -727,14 +1670,19 @@ def attach_handoff_to_card(
                 stage=stage,
                 idea_link=idea_link,
                 project_dir=str(proj),
+                design_ui_link=design_ui_link,
                 summary=existing_summary or summary,
                 spec_link=spec_link,
                 plan_link=plan_link,
                 extra_links=extra_links,
                 handoff_links=handoff_links,
+                metadata=merged_meta or None,
                 completed=(task.status == "done"),
+                skipped=(str(merged_meta.get("design_status") or "").lower() == "skipped"),
             )
             _hermes.update_card(conn, task.id, body=new_body)
+            if merged_meta:
+                _sync_project_metadata(proj, merged_meta)
             note = f"Session refreshed — handoff saved to {handoff_link}"
             if summary:
                 note += f" ({summary})"
@@ -813,6 +1761,8 @@ def _validate_dag_nodes(tasks: list[dict[str, Any]], shared_worktree: str, works
                 "depends_on": deps,
                 "workspace_key": norm_shared,
                 "critical": bool(raw.get("critical", False)),
+                "design_ui_path": str(raw.get("design_ui_path") or "").strip(),
+                "include_design_ui": raw.get("include_design_ui"),
             }
         )
     return nodes, None
@@ -826,6 +1776,7 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
         plan_path = str(args.get("plan_path") or "").strip()
         spec_path = str(args.get("spec_path") or "").strip()
         idea_path = str(args.get("idea_path") or "").strip()
+        design_ui_path = str(args.get("design_ui_path") or "").strip()
         worktree_raw = str(args.get("worktree_path") or "").strip()
         assignee = str(args.get("assignee") or "").strip()
         workspace_mode = str(args.get("workspace_mode") or "shared").strip().lower()
@@ -874,6 +1825,8 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
         spec_link = _file_link(spec_path)
         plan_link = _file_link(plan_path)
         idea_link = _file_link(idea_path) if idea_path else ""
+        design_ui_resolved = str(Path(design_ui_path).expanduser().resolve()) if design_ui_path else ""
+        design_ui_link = _file_link(design_ui_resolved) if design_ui_resolved else ""
         total = len(nodes)
 
         key_to_id: dict[str, str] = {}
@@ -916,6 +1869,13 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 ]
                 if idea_link:
                     body_lines.append(f"- **Brainstorming Log:** {idea_link}")
+                task_ui_link = (
+                    _file_link(node["design_ui_path"])
+                    if node.get("design_ui_path")
+                    else (design_ui_link if design_ui_link and node.get("include_design_ui") is not False else "")
+                )
+                if task_ui_link:
+                    body_lines.append(f"- **Graphical Design (UI):** {task_ui_link}")
                 if node["depends_on"]:
                     body_lines.append(f"- **Logical Dependencies:** {', '.join(node['depends_on'])}")
                 body_lines.extend([
@@ -954,6 +1914,11 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 "",
                 f"- **Plan:** {plan_link}",
                 f"- **Spec (Binding Authority):** {spec_link}",
+                *(
+                    [f"- **Graphical Design (UI):** {design_ui_link}"]
+                    if design_ui_link
+                    else []
+                ),
                 f"- **Shared Worktree:** `{worktree}`",
                 f"- **Independent Reviewer Profile:** `{reviewer}`",
                 "",
@@ -989,6 +1954,11 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 f"All tasks and the independent Final Whole-Branch Review for **{plan_title}** are wired ahead of this card.",
                 f"- **Plan:** {plan_link}",
                 f"- **Spec:** {spec_link}",
+                *(
+                    [f"- **Graphical Design (UI):** {design_ui_link}"]
+                    if design_ui_link
+                    else []
+                ),
                 f"- **Shared Worktree:** `{worktree}`",
                 "",
                 "When Final Whole-Branch Review reaches `done`, return to Hermes chat and choose one option (`superpowers:finishing-a-development-branch`):",
@@ -1033,7 +2003,9 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
             )
             if target_planning is not None and target_planning.status != "done":
                 existing_p_body = target_planning.body or ""
+                existing_p_meta = _extract_stage_metadata(existing_p_body)
                 p_idea_link = idea_link or _extract_existing_link(existing_p_body, "Idea & Q/A Log") or "`IDEA.MD`"
+                p_design_ui_link = design_ui_link or _extract_existing_link(existing_p_body, "Graphical Design (UI)")
                 p_proj_match = re.search(r"(?m)^- \*\*Project Root:\*\* `([^`]+)`$", existing_p_body)
                 p_proj = p_proj_match.group(1) if p_proj_match else str(worktree)
                 p_extra_links = _merge_links(
@@ -1048,11 +2020,13 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                     stage="planning",
                     idea_link=p_idea_link,
                     project_dir=p_proj,
+                    design_ui_link=p_design_ui_link,
                     summary=f"Implementation plan approved and published as `[plan:{plan_slug}]`.",
                     spec_link=spec_link,
                     plan_link=plan_link,
                     extra_links=p_extra_links,
                     handoff_links=p_handoff_links,
+                    metadata=existing_p_meta or None,
                     completed=True,
                 )
                 _hermes.update_card(conn, target_planning.id, body=updated_p_body)
@@ -1075,7 +2049,7 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 project_dir=activity.resolve_project_dir(conn, explicit_project_dir=worktree),
             )
 
-        return json.dumps({
+        pub_out: dict[str, Any] = {
             "ok": True,
             "plan_slug": plan_slug,
             "worktree_path": str(worktree),
@@ -1085,7 +2059,10 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
             "execution_log_card_id": log_res.get("log_card_id"),
             "execution_log_path": log_res.get("log_path"),
             "warnings": warnings,
-        })
+        }
+        if design_ui_resolved:
+            pub_out["design_ui_path"] = design_ui_resolved
+        return json.dumps(pub_out)
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
