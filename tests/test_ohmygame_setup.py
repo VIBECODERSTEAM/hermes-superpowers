@@ -688,3 +688,15 @@ def test_cli_setup_writes_shell_path_flag_non_interactively(fake_hermes_env, mon
     assert settings_file.is_file()
     assert json.loads(settings_file.read_text(encoding="utf-8"))["shellPath"] == str(fake_bash)
 
+
+def test_bare_setup_has_no_explicit_flags_so_interactive_wizard_runs():
+    import cli
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    bare = parser.parse_args(["setup"])
+    assert cli._has_explicit_flags(bare) is False
+
+    flagged = parser.parse_args(["setup", "--ohmygame-write-shell-path"])
+    assert cli._has_explicit_flags(flagged) is True
+

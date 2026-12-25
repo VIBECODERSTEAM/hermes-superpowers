@@ -444,7 +444,6 @@ def _has_explicit_flags(args: Any) -> bool:
         "ohmygame",
         "ohmygame_cli_path",
         "ohmygame_shell_path",
-        "ohmygame_write_shell_path",
         "ohmygame_lan_address",
         "ohmygame_port",
         "ohmygame_default_classification",
@@ -457,7 +456,9 @@ def _has_explicit_flags(args: Any) -> bool:
         "ohmygame_plugins",
         "ohmygame_plugin_program",
     )
-    return any(getattr(args, a, None) is not None for a in flag_attrs)
+    return bool(getattr(args, "ohmygame_write_shell_path", False)) or any(
+        getattr(args, a, None) is not None for a in flag_attrs
+    )
 
 
 def _parse_ohmygame_provider_spec(spec: str) -> tuple[str, dict[str, Any]]:
@@ -1118,7 +1119,6 @@ def run_setup(
                 "ohmygame",
                 "ohmygame_cli_path",
                 "ohmygame_shell_path",
-                "ohmygame_write_shell_path",
                 "ohmygame_lan_address",
                 "ohmygame_port",
                 "ohmygame_default_classification",
@@ -1131,7 +1131,9 @@ def run_setup(
                 "ohmygame_plugins",
                 "ohmygame_plugin_program",
             )
-            if any(getattr(args, a, None) is not None for a in omg_flag_attrs):
+            if bool(getattr(args, "ohmygame_write_shell_path", False)) or any(
+                getattr(args, a, None) is not None for a in omg_flag_attrs
+            ):
                 omg_cur = dict(sp_cur.get("ohmygame") or {})
                 omg_next: dict[str, Any] = {
                     "enabled": bool(omg_cur.get("enabled", False)),
