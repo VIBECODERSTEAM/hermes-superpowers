@@ -408,7 +408,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
     # Stage 2 opt-in: "y"
     # 2A (both omg & bash auto-detected — no path prompts!): write shellPath to settings.json ("n"), default_classification ("designed")
-    # 2B: lan_address ("hermes-lan.local"), browser_port ("4321"), pair now ("n")
+    # 2B: lan_address ("hermes-lan.local"), pair now ("n")
     # 2C Provider google-gemini: enable ("y"), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro"), configure key now ("y")
     # 2C Gateway openrouter: enable ("y"), enabled_models ("openai/gpt-image-1"), configure key now ("y")
     # 2C Extra custom provider?: "n"
@@ -418,7 +418,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
         "1", "1", "", "", "", "",
         "y",
         "n", "designed",
-        "hermes-lan.local", "4321", "n",
+        "hermes-lan.local", "n",
         "y", "gemini-nano-banana-2.1,gemini-2.5-pro", "y",
         "y", "openai/gpt-image-1", "y",
         "n",
@@ -452,7 +452,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     assert omg["enabled"] is True
     assert omg["default_classification"] == "designed"
     assert omg["lan_address"] == "hermes-lan.local"
-    assert omg["browser_port"] == 4321
+    assert omg["browser_port"] == 0
     assert omg["providers"]["google-gemini"]["enabled"] is True
     assert omg["providers"]["google-gemini"]["enabled_models"] == ["gemini-nano-banana-2.1", "gemini-2.5-pro"]
     assert omg["providers"]["openrouter"]["kind"] == "gateway"
@@ -762,13 +762,13 @@ def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
 
     spoken: list[str] = []
     # 2A: check omg again ("1"), install bash ("y"), write shellPath ("y"), default_classification ("ask")
-    # 2B: lan (""), port ("0"), pair now ("n")
+    # 2B: lan (""), pair now ("n")
     # 2C: add manual provider ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "1", "y", "y", "ask",
-        "", "0", "n",
+        "", "n",
         "n",
         "", "", "", "", "",
         "",
@@ -904,13 +904,13 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
 
     spoken: list[str] = []
     # 2A: default_classification ("designed")  [omg, bash, shellPath already OK]
-    # 2B: lan ("hermes-lan.local"), port ("0"), pair now ("y"), press Enter after opening ("")
+    # 2B: lan ("hermes-lan.local"), pair now ("y"), press Enter after opening ("")
     # 2C: add manual ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "designed",
-        "hermes-lan.local", "0", "y", "",
+        "hermes-lan.local", "y", "",
         "n",
         "", "", "", "", "",
         "",

@@ -628,22 +628,13 @@ def _run_ohmygame_setup_interactive(
         ask,
     )
 
-    # Stage 2B: Browser & trusted-LAN access (with interactive pairing)
+    # Stage 2B: Browser & trusted-LAN access (with interactive pairing & auto-detected port)
     lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()
     omg["lan_address"] = _prompt_str(
         "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
         lan_default,
         ask,
     )
-    port_default = int(omg["browser_port"] or probe.get("engine_port") or 0)
-    omg["browser_port"] = _prompt_int(
-        "OhMyGame HTTP browser port (0 = auto-detect from pairing)",
-        port_default,
-        minimum=0,
-        ask=ask,
-    )
-    if omg["browser_port"] > 65535:
-        raise ValueError("OhMyGame browser port must be between 0 and 65535")
     dev_count = len(probe.get("devices") or [])
     if probe.get("cli_found") and probe.get("cli_path"):
         if dev_count:
@@ -655,25 +646,25 @@ def _run_ohmygame_setup_interactive(
         if want_pair:
             pres = ohmygame_env.pair_lan_device(str(probe["cli_path"]), lan_address=omg["lan_address"])
             if pres.get("ok"):
+                if pres.get("port"):
+                    omg["browser_port"] = int(pres["port"])
+                    say(f"  [OK] Detected browser port: {omg['browser_port']}")
                 if pres.get("url"):
-                    say(f"\n  Open this pairing link in your browser (expires in 5 min, trusted LAN HTTP):")
+                    say("\n  Open this pairing link in your browser (expires in 5 min, trusted LAN HTTP):")
                     say(f"    {pres['url']}")
                 elif pres.get("text"):
                     say(f"\n  {pres['text']}")
-                if pres.get("port") and not omg["browser_port"]:
-                    omg["browser_port"] = int(pres["port"])
-                    say(f"  [OK] Detected browser port: {omg['browser_port']}")
                 _safe_ask(ask, "  Press Enter after opening the link in your browser to verify (or Enter to skip): ")
                 refreshed = ohmygame_env.list_lan_devices(str(probe["cli_path"]), lan_address=omg["lan_address"])
                 if refreshed:
                     say(f"  [OK] Paired LAN devices verified: {len(refreshed)}")
                 else:
-                    say("  [WARN] No paired device detected yet — you can re-run setup or `omg device pair` later.")
+                    say("  [WARN] No paired device detected yet — if the page timed out, check firewall (`ufw status`) or run `omg stop` and re-run setup.")
             else:
                 say(f"  [WARN] Pairing failed: {pres.get('error')}")
                 say(
-                    f"         If OMG_LAN_ADDRESS changed from the running engine, run `omg stop` once first, "
-                    f"then re-run setup."
+                    "         If OMG_LAN_ADDRESS changed from the running engine, run `omg stop` once first, "
+                    "then re-run setup."
                 )
 
     # Stage 2C: Providers & Gateways (Option A masked key forwarding -> `omg provider key`)
