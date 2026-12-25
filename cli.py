@@ -628,27 +628,61 @@ def _run_ohmygame_setup_interactive(
         ask,
     )
 
-    # Stage 2B: Browser & trusted-LAN access (with interactive pairing & auto-detected port)
+    # Stage 2B: Fixed port (default 48121), TCP reachability check, then LAN pairing
     lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()
     omg["lan_address"] = _prompt_str(
         "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
         lan_default,
         ask,
     )
+    port_default = int(omg["browser_port"] or probe.get("engine_port") or ohmygame_env.DEFAULT_BROWSER_PORT)
+    omg["browser_port"] = _prompt_int(
+        "Fixed OhMyGame HTTP port (for `omg serve --port` and ufw)",
+        port_default,
+        minimum=1,
+        ask=ask,
+    )
+    if omg["browser_port"] > 65535:
+        raise ValueError("OhMyGame browser port must be between 1 and 65535")
+
     dev_count = len(probe.get("devices") or [])
     if probe.get("cli_found") and probe.get("cli_path"):
+        if omg["lan_address"] and omg["browser_port"]:
+            port_ready = ohmygame_env.check_tcp_port(omg["lan_address"], omg["browser_port"])
+            while not port_ready:
+                say(f"\n  [WARN] Port {omg['lan_address']}:{omg['browser_port']} is not reachable yet.")
+                for inst in ohmygame_env.format_serve_instructions(
+                    omg["lan_address"],
+                    omg["browser_port"],
+                    idle_timeout=ohmygame_env.DEFAULT_IDLE_TIMEOUT,
+                ):
+                    say(inst)
+                say("  1) Check port again")
+                say("  2) Skip pairing for now and continue setup")
+                pchoice = _safe_ask(ask, "  Select option [1/2]: ").strip() or "1"
+                if pchoice == "2":
+                    break
+                port_ready = ohmygame_env.check_tcp_port(omg["lan_address"], omg["browser_port"])
+            if port_ready:
+                say(f"  [OK] Port {omg['lan_address']}:{omg['browser_port']} is open and listening.")
+        else:
+            port_ready = False
+
         if dev_count:
             say(f"  [OK] Paired LAN devices: {dev_count}")
             want_pair = _prompt_bool("  Create a new LAN pairing link now?", False, ask)
-        else:
+        elif port_ready:
             say("  [INFO] No paired LAN devices yet.")
             want_pair = _prompt_bool("  Pair a browser device on your LAN now (runs `omg device pair`)?", True, ask)
+        else:
+            want_pair = False
+
         if want_pair:
             pres = ohmygame_env.pair_lan_device(str(probe["cli_path"]), lan_address=omg["lan_address"])
             if pres.get("ok"):
-                if pres.get("port"):
+                if pres.get("port") and int(pres["port"]) != omg["browser_port"]:
+                    say(f"  [INFO] Pairing reported port {pres['port']} (configured fixed port: {omg['browser_port']}).")
                     omg["browser_port"] = int(pres["port"])
-                    say(f"  [OK] Detected browser port: {omg['browser_port']}")
                 if pres.get("url"):
                     say("\n  Open this pairing link in your browser (expires in 5 min, trusted LAN HTTP):")
                     say(f"    {pres['url']}")
@@ -659,7 +693,7 @@ def _run_ohmygame_setup_interactive(
                 if refreshed:
                     say(f"  [OK] Paired LAN devices verified: {len(refreshed)}")
                 else:
-                    say("  [WARN] No paired device detected yet — if the page timed out, check firewall (`ufw status`) or run `omg stop` and re-run setup.")
+                    say("  [WARN] No paired device detected yet — check ufw/port and re-run setup when ready.")
             else:
                 say(f"  [WARN] Pairing failed: {pres.get('error')}")
                 say(
@@ -667,7 +701,7 @@ def _run_ohmygame_setup_interactive(
                     "then re-run setup."
                 )
 
-    # Stage 2C: Providers & Gateways (Option A masked key forwarding -> `omg provider key`)
+    # Stage 2C: Providers & Gateways (live auth + fetch-models + custom provider add)
     say("\nProviders & Gateways (built-in OhMyGame agent uses models connected in Providers):")
     catalog: dict[str, dict[str, Any]] = {}
     for p in probe.get("providers") or []:
@@ -697,16 +731,41 @@ def _run_ohmygame_setup_interactive(
                 "models": [],
             })
 
+    omg_bin_live = str(probe["cli_path"]) if (probe.get("cli_found") and probe.get("cli_path")) else ""
     for pid, info in catalog.items():
         kind = str(info.get("kind") or ("gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"))
         existing = omg["providers"].get(pid) or {}
         cur_enabled = bool(existing.get("enabled", info.get("enabled", False)))
         caps = list(existing.get("capabilities") or info.get("capabilities") or [])
         caps_str = f" [{' · '.join(caps)}]" if caps else ""
-        status_str = "connected" if info.get("configured") else "needs key"
+        status_str = "connected" if info.get("configured") else "needs auth"
         enabled = _prompt_bool(f"  Enable {kind} '{pid}'{caps_str} ({status_str})?", cur_enabled, ask)
         enabled_models = list(existing.get("enabled_models") or info.get("models") or [])
         if enabled:
+            if not info.get("configured"):
+                say(f"    Auth for '{pid}': 1) API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Skip")
+                auth_choice = _safe_ask(ask, "    Select [1/2/3] (default 3): ").strip() or "3"
+                if auth_choice == "1":
+                    secret = getpass.getpass(f"    API key for {pid} (hidden): ").strip()
+                    if secret and omg_bin_live:
+                        kres = ohmygame_env.set_provider_key(omg_bin_live, pid, secret)
+                        if kres.get("ok"):
+                            say(f"    [OK] Key forwarded to OhMyGame credential store for '{pid}'.")
+                            fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)
+                            if fres.get("ok") and fres.get("models"):
+                                enabled_models = fres["models"]
+                                say(f"    [OK] Fetched {len(enabled_models)} model(s) from '{pid}'.")
+                        else:
+                            say(f"    [WARN] Failed to save key for '{pid}': {kres.get('error')}")
+                    elif secret:
+                        say(f"    [INFO] `omg` binary unavailable; run later: omg provider key {pid} \"<API_KEY>\"")
+                    secret = ""
+                elif auth_choice == "2" and omg_bin_live:
+                    lres = ohmygame_env.run_provider_login(omg_bin_live, pid)
+                    if lres.get("ok"):
+                        say(f"    [OK] Signed in to '{pid}'.")
+                    else:
+                        say(f"    [WARN] Login failed for '{pid}': {lres.get('error')}")
             models_default = ",".join(enabled_models)
             models_raw = _prompt_str(
                 f"    Enabled models for '{pid}' (comma-separated, blank = all/default)",
@@ -714,23 +773,6 @@ def _run_ohmygame_setup_interactive(
                 ask,
             )
             enabled_models = [m.strip() for m in models_raw.split(",") if m.strip()]
-            if not info.get("configured"):
-                send_key = _prompt_bool(
-                    f"    Enter API key for '{pid}' now (masked, forwarded to `omg provider key`, never saved in config.yaml)?",
-                    False,
-                    ask,
-                )
-                if send_key:
-                    secret = getpass.getpass(f"    API key for {pid} (hidden): ").strip()
-                    if secret and probe.get("cli_found") and probe.get("cli_path"):
-                        kres = ohmygame_env.set_provider_key(str(probe["cli_path"]), pid, secret)
-                        if kres.get("ok"):
-                            say(f"    [OK] Key forwarded to OhMyGame credential store for '{pid}'.")
-                        else:
-                            say(f"    [WARN] Failed to save key for '{pid}': {kres.get('error')}")
-                    elif secret:
-                        say(f"    [INFO] `omg` binary unavailable; run later: omg provider key {pid} \"<API_KEY>\"")
-                    secret = ""
         entry: dict[str, Any] = {
             "enabled": enabled,
             "kind": kind,
@@ -743,17 +785,57 @@ def _run_ohmygame_setup_interactive(
             entry["api_key_env"] = existing["api_key_env"]
         omg["providers"][pid] = entry
 
-    while _prompt_bool("  Add another provider or gateway manually?", False, ask):
-        new_id = _safe_ask(ask, "    Provider/gateway ID (e.g. openrouter, deepseek, custom-llm): ").strip()
+    while _prompt_bool("  Add a custom provider or gateway (Base URL + API key + fetch models)?", False, ask):
+        new_id = _safe_ask(ask, "    Provider/gateway name (e.g. ollama, litellm, my-relay): ").strip()
         if not new_id:
             break
         default_kind = "gateway" if new_id in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"
         new_kind = _prompt_choice("    Type", default_kind, config.OHMYGAME_PROVIDER_KINDS, ask)
+        base_url = _prompt_str("    Base URL (include /v1 if used, blank = built-in endpoint)", "", ask)
+        api_proto = _prompt_choice("    API protocol", "openai-completions", ohmygame_env.CUSTOM_API_PROTOCOLS, ask)
+        auth_mode = _prompt_choice("    Auth mode", "api_key", ("api_key", "none"), ask)
         caps_raw = _prompt_str("    Capabilities (comma-separated: language,image,video,3d,audio)", "language", ask)
         new_caps = [c.strip().lower() for c in caps_raw.split(",") if c.strip()]
-        models_raw = _prompt_str("    Enabled models (comma-separated)", "", ask)
+        secret = ""
+        if auth_mode == "api_key":
+            if _prompt_bool(f"    Enter API key for '{new_id}' now (masked, never saved in config.yaml)?", True, ask):
+                secret = getpass.getpass(f"    API key for {new_id} (hidden): ").strip()
+        discovered: list[str] = []
+        if omg_bin_live and base_url:
+            fres = ohmygame_env.fetch_provider_models(
+                omg_bin_live,
+                url=base_url,
+                api=api_proto,
+                api_key=secret,
+            )
+            if fres.get("ok") and fres.get("models"):
+                discovered = fres["models"]
+                say(f"    [OK] Discovered {len(discovered)} model(s): {', '.join(discovered[:10])}")
+            elif fres.get("error"):
+                say(f"    [WARN] Model discovery failed: {fres['error']}")
+        models_raw = _prompt_str("    Enabled models (comma-separated, blank = auto-discover)", ",".join(discovered), ask)
         new_models = [m.strip() for m in models_raw.split(",") if m.strip()]
-        base_url = _prompt_str("    Optional custom base URL (blank = built-in endpoint)", "", ask)
+        if omg_bin_live and base_url:
+            ares = ohmygame_env.add_custom_provider(
+                omg_bin_live,
+                name=new_id,
+                url=base_url,
+                api=api_proto,
+                auth=auth_mode,
+                models=new_models or None,
+                api_key=secret,
+            )
+            if ares.get("ok"):
+                say(f"    [OK] Added custom provider '{new_id}' to OhMyGame.")
+            else:
+                say(f"    [WARN] Could not add custom provider '{new_id}': {ares.get('error')}")
+        elif omg_bin_live and secret:
+            kres = ohmygame_env.set_provider_key(omg_bin_live, new_id, secret)
+            if kres.get("ok"):
+                say(f"    [OK] Key forwarded to OhMyGame credential store for '{new_id}'.")
+            else:
+                say(f"    [WARN] Failed to save key for '{new_id}': {kres.get('error')}")
+        secret = ""
         entry = {
             "enabled": True,
             "kind": new_kind,
@@ -763,24 +845,34 @@ def _run_ohmygame_setup_interactive(
         if base_url:
             entry["base_url"] = base_url
         omg["providers"][new_id] = entry
-        if _prompt_bool(f"    Enter API key for '{new_id}' now (masked, forwarded to `omg provider key`)?", False, ask):
-            secret = getpass.getpass(f"    API key for {new_id} (hidden): ").strip()
-            if secret and probe.get("cli_found") and probe.get("cli_path"):
-                kres = ohmygame_env.set_provider_key(str(probe["cli_path"]), new_id, secret)
-                if kres.get("ok"):
-                    say(f"    [OK] Key forwarded to OhMyGame credential store for '{new_id}'.")
-                else:
-                    say(f"    [WARN] Failed to save key for '{new_id}': {kres.get('error')}")
-            elif secret:
-                say(f"    [INFO] `omg` binary unavailable; run later: omg provider key {new_id} \"<API_KEY>\"")
-            secret = ""
 
-    # Stage 2D: Default models (from enabled providers; language optional / pick in chat)
-    say("\nDefault OhMyGame models (image recommended/required; language defaults to pick in chat session):")
-    omg["defaults"]["image"] = _prompt_ohmygame_model_slot("  Default Image model", omg["defaults"]["image"], ask=ask)
-    omg["defaults"]["video"] = _prompt_ohmygame_model_slot("  Default Video model (optional)", omg["defaults"]["video"], ask=ask)
-    omg["defaults"]["3d"] = _prompt_ohmygame_model_slot("  Default 3D model (optional)", omg["defaults"]["3d"], ask=ask)
-    omg["defaults"]["audio"] = _prompt_ohmygame_model_slot("  Default Audio model (optional)", omg["defaults"]["audio"], ask=ask)
+    # Stage 2D: Default models (pick from live `omg models` & sync via `omg config set gen.<media>`)
+    say("\nDefault OhMyGame models (image required; language defaults to pick in chat session):")
+    live_media_models = probe.get("models") if isinstance(probe.get("models"), dict) else {}
+    for cat, label in (
+        ("image", "  Default Image model"),
+        ("video", "  Default Video model (optional)"),
+        ("3d", "  Default 3D model (optional)"),
+        ("audio", "  Default Audio model (optional)"),
+    ):
+        avail = live_media_models.get(cat) or []
+        if avail:
+            names = [
+                str(m.get("name") or m.get("id") or "") if isinstance(m, dict) else str(m)
+                for m in avail
+            ]
+            names = [n for n in names if n]
+            if names:
+                say(f"  Available {cat} models: {', '.join(names[:10])}")
+        chosen = _prompt_ohmygame_model_slot(label, omg["defaults"][cat], ask=ask)
+        omg["defaults"][cat] = chosen
+        if omg_bin_live and chosen.get("model"):
+            cfg_val = chosen["model"] if not chosen.get("provider") else f"{chosen['provider']}/{chosen['model']}"
+            cres = ohmygame_env.set_omg_config_value(omg_bin_live, f"gen.{cat}", cfg_val)
+            if cres.get("ok"):
+                say(f"    [OK] Synced `omg config set gen.{cat} {cfg_val}`")
+            else:
+                say(f"    [WARN] Could not sync `gen.{cat}`: {cres.get('error')}")
     omg["defaults"]["language"] = _prompt_ohmygame_model_slot(
         "  Default Language model (optional; press Enter to pick in chat)",
         omg["defaults"]["language"],

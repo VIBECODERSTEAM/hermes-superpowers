@@ -18,8 +18,17 @@ except ImportError:
     import state
 
 OHMYGAME_DOCS_URL = "https://www.ohmygame.ai/docs"
+DEFAULT_BROWSER_PORT = 48121
+DEFAULT_IDLE_TIMEOUT = 0
 MEDIA_CATEGORIES: tuple[str, ...] = ("image", "video", "3d", "audio")
 ALL_MODEL_CATEGORIES: tuple[str, ...] = ("language", "image", "video", "3d", "audio")
+CUSTOM_API_PROTOCOLS: tuple[str, ...] = (
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+    "google-generative-ai",
+    "openai-images",
+)
 
 # Gateways shown in OhMyGame Settings > Providers > Gateways.
 KNOWN_GATEWAYS: tuple[dict[str, Any], ...] = (
@@ -188,6 +197,42 @@ def detect_lan_ip() -> str:
     return ""
 
 
+def check_tcp_port(host: str, port: int, *, timeout_s: float = 1.0) -> bool:
+    """Return True when a TCP listener accepts connections at ``host:port``."""
+    h = str(host or "").strip()
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        return False
+    if not h or p <= 0 or p > 65535:
+        return False
+    try:
+        with socket.create_connection((h, p), timeout=timeout_s):
+            return True
+    except OSError:
+        return False
+
+
+def format_serve_instructions(
+    lan_address: str,
+    port: int,
+    *,
+    idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
+) -> list[str]:
+    """Return copy-paste commands to open the firewall port and run ``omg serve`` on a fixed port."""
+    host = str(lan_address or "<hermes-ip>").strip()
+    parts = host.split(".")
+    subnet = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24" if len(parts) == 4 and all(x.isdigit() for x in parts) else "<lan-subnet>/24"
+    return [
+        f"  1) Allow LAN port {port} in ufw (run with admin rights in another SSH terminal):",
+        f"     ufw allow from {subnet} to any port {port} proto tcp comment 'OhMyGame LAN'",
+        "  2) Stop any auto-started random-port engine:",
+        "     omg stop",
+        f"  3) Start OhMyGame on fixed port {port} (idle-timeout {idle_timeout}):",
+        f"     OMG_LAN_ADDRESS={host} OMG_NO_BROWSER=1 omg serve --port {port} --idle-timeout {idle_timeout}",
+    ]
+
+
 def _headless_env(lan_address: str = "") -> dict[str, str]:
     env = dict(os.environ)
     env["OMG_NO_BROWSER"] = "1"
@@ -323,6 +368,238 @@ def list_lan_devices(
     if not dev.get("ok"):
         return []
     return _extract_list(dev.get("data"), "devices", "items")
+
+
+def set_provider_enabled(
+    omg_bin: str,
+    provider_id: str,
+    enabled: bool,
+    *,
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Enable or disable a provider in OhMyGame while keeping its key and models."""
+    prov = str(provider_id or "").strip()
+    if not prov:
+        return {"ok": False, "error": "Provider ID is required."}
+    sub_args = ["provider", "enable", prov] if enabled else ["provider", "enable", prov, "--off"]
+    res = run_omg_json(omg_bin, sub_args, timeout_s=timeout_s)
+    if res.get("ok"):
+        return {"ok": True, "provider": prov, "enabled": enabled}
+    return {"ok": False, "error": str(res.get("error") or "Failed to update provider state")}
+
+
+def set_provider_url(
+    omg_bin: str,
+    provider_id: str,
+    url: str,
+    *,
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Set or clear a custom Base URL for a built-in language provider via ``omg provider url``."""
+    prov = str(provider_id or "").strip()
+    if not prov:
+        return {"ok": False, "error": "Provider ID is required."}
+    try:
+        proc = subprocess.run(
+            [omg_bin, "provider", "url", prov, str(url or "").strip()],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg provider url timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:240]}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240]}
+    return {"ok": True, "provider": prov, "url": str(url or "").strip()}
+
+
+def run_provider_login(
+    omg_bin: str,
+    provider_id: str,
+    *,
+    method: str = "",
+) -> dict[str, Any]:
+    """Run interactive ``omg provider login <provider>`` inheriting the user's SSH terminal."""
+    prov = str(provider_id or "").strip()
+    if not prov:
+        return {"ok": False, "error": "Provider ID is required."}
+    argv = [omg_bin, "provider", "login", prov]
+    if method:
+        argv.extend(["--method", method])
+    try:
+        proc = subprocess.run(argv, shell=False, env=_headless_env())
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:240]}
+    if proc.returncode != 0:
+        return {"ok": False, "returncode": proc.returncode, "error": f"Login exited with code {proc.returncode}"}
+    return {"ok": True, "provider": prov}
+
+
+def fetch_provider_models(
+    omg_bin: str,
+    *,
+    provider_id: str = "",
+    url: str = "",
+    api: str = "",
+    api_key: str = "",
+    refresh: bool = False,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Fetch live models via ``omg provider fetch-models --json`` (redacting any key on error)."""
+    sub_args = ["provider", "fetch-models"]
+    if provider_id:
+        sub_args.extend(["--provider", str(provider_id).strip()])
+    if url:
+        sub_args.extend(["--url", str(url).strip()])
+    if api:
+        sub_args.extend(["--api", str(api).strip()])
+    secret = str(api_key or "").strip()
+    if secret:
+        sub_args.extend(["--key", secret])
+    if refresh:
+        sub_args.append("--refresh")
+    res = run_omg_json(omg_bin, sub_args, timeout_s=timeout_s)
+    if not res.get("ok"):
+        err = str(res.get("error") or "Failed to fetch models")
+        if secret:
+            err = err.replace(secret, "[REDACTED]")
+        return {"ok": False, "error": err[:240]}
+    raw_data = _unwrap_omg_data(res.get("data"))
+    models: list[str] = []
+    raw_list: Any = None
+    if isinstance(raw_data, list):
+        raw_list = raw_data
+    elif isinstance(raw_data, dict):
+        raw_list = raw_data.get("models") or raw_data.get("items") or raw_data.get("data") or []
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            mid = str(item.get("id") or item.get("name") or "") if isinstance(item, dict) else str(item or "")
+            mid = mid.strip()
+            if mid and mid not in models:
+                models.append(mid)
+    return {"ok": True, "models": models}
+
+
+def add_custom_provider(
+    omg_bin: str,
+    *,
+    name: str,
+    url: str,
+    api: str = "openai-completions",
+    auth: str = "api_key",
+    models: list[str] | None = None,
+    api_key: str = "",
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Add or update a custom provider via ``omg provider add`` (``shell=False``, key redacted on error)."""
+    clean_name = str(name or "").strip()
+    clean_url = str(url or "").strip()
+    if not clean_name or not clean_url:
+        return {"ok": False, "error": "Provider name and Base URL are required."}
+    argv = [omg_bin, "provider", "add", clean_name, clean_url]
+    if models:
+        argv.extend([str(m).strip() for m in models if str(m).strip()])
+    argv.extend(["--api", str(api or "openai-completions").strip()])
+    argv.extend(["--auth", str(auth or "api_key").strip()])
+    secret = str(api_key or "").strip()
+    if secret:
+        argv.extend(["--key", secret])
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg provider add timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        safe = str(exc).replace(secret, "[REDACTED]") if secret else str(exc)
+        return {"ok": False, "error": safe[:240]}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        if secret:
+            err = err.replace(secret, "[REDACTED]")
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240]}
+    return {"ok": True, "name": clean_name, "url": clean_url}
+
+
+def get_omg_config_defaults(
+    omg_bin: str,
+    *,
+    lan_address: str = "",
+    timeout_s: float = 8.0,
+) -> dict[str, str]:
+    """Parse ``omg config list`` for ``gen.image``, ``gen.video``, ``gen.3d``, and ``gen.audio``."""
+    out: dict[str, str] = {cat: "" for cat in MEDIA_CATEGORIES}
+    try:
+        proc = subprocess.run(
+            [omg_bin, "config", "list"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(lan_address),
+        )
+    except Exception:
+        return out
+    if proc.returncode != 0:
+        return out
+    for line in (proc.stdout or "").splitlines():
+        if "=" not in line:
+            continue
+        k, _, rest = line.partition("=")
+        key = k.strip()
+        if not key.startswith("gen."):
+            continue
+        cat = key[4:]
+        if cat not in out:
+            continue
+        val = rest.strip()
+        if val.endswith("(default)"):
+            val = val[:-9].strip()
+        if val.startswith("(unset"):
+            val = ""
+        out[cat] = val
+    return out
+
+
+def set_omg_config_value(
+    omg_bin: str,
+    key: str,
+    value: str,
+    *,
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Set a global OhMyGame setting via ``omg config set <key> <value>``."""
+    k = str(key or "").strip()
+    v = str(value or "").strip()
+    if not k or not v:
+        return {"ok": False, "error": "Config key and value are required."}
+    try:
+        proc = subprocess.run(
+            [omg_bin, "config", "set", k, v],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg config set timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:240]}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240]}
+    return {"ok": True, "key": k, "value": v}
 
 
 def _unwrap_omg_data(data: Any) -> Any:
@@ -484,6 +761,11 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
                 "signed_in": bool(ad.get("signed_in") or ad.get("signedIn") or ad.get("authenticated")),
             }
 
+    probe["omg_defaults"] = get_omg_config_defaults(omg_bin, lan_address=lan_addr)
+    cfg_port = int(cfg.get("browser_port") or 0)
+    eff_port = cfg_port or int(probe.get("engine_port") or 0)
+    probe["port_open"] = check_tcp_port(lan_addr, eff_port) if (lan_addr and eff_port) else False
+
     return probe
 
 
@@ -578,15 +860,25 @@ def format_doctor_report(
             f"run `hermes superpowers setup` (recommended: {default_bash})"
         )
 
-    # 3. LAN & Browser access
+    # 3. LAN & Browser access (live TCP port check + pairing status)
     lan = str(omg_cfg.get("lan_address") or "").strip()
     cfg_port = int(omg_cfg.get("browser_port") or 0)
     eff_port = cfg_port or int(probe.get("engine_port") or 0)
     devices = probe.get("devices") or []
     if lan and eff_port:
-        lines.append(f"[OK]   OhMyGame browser URL: http://{lan}:{eff_port}/p/<project>")
+        if "port_open" in probe:
+            if probe["port_open"]:
+                lines.append(f"[OK]   OhMyGame browser URL listening: http://{lan}:{eff_port}/p/<project>")
+            else:
+                lines.append(
+                    f"[WARN] OhMyGame port {lan}:{eff_port} is not reachable — run: "
+                    f"OMG_LAN_ADDRESS={lan} OMG_NO_BROWSER=1 omg serve --port {eff_port} --idle-timeout {DEFAULT_IDLE_TIMEOUT} "
+                    f"(and allow {eff_port}/tcp in ufw)"
+                )
+        else:
+            lines.append(f"[OK]   OhMyGame browser URL: http://{lan}:{eff_port}/p/<project>")
     elif lan:
-        lines.append(f"[INFO] OhMyGame LAN host: {lan} (port auto-detected once engine runs)")
+        lines.append(f"[INFO] OhMyGame LAN host: {lan} (port not set; recommended fixed port {DEFAULT_BROWSER_PORT})")
     else:
         lines.append("[WARN] OhMyGame LAN address not configured (set `lan_address` in setup or pass OMG_LAN_ADDRESS)")
     if devices:
@@ -632,9 +924,18 @@ def format_doctor_report(
     else:
         lines.append("[INFO] OhMyGame default language model: pick in chat session (built-in OhMyGame agent)")
 
+    omg_defs = probe.get("omg_defaults") if isinstance(probe.get("omg_defaults"), dict) else {}
     img = defaults.get("image") or {}
     if img.get("provider") and img.get("model"):
-        lines.append(f"[OK]   OhMyGame default image model: {img['provider']}/{img['model']}")
+        live_img = str(omg_defs.get("image") or "").strip()
+        if live_img and live_img != img["model"] and live_img != f"{img['provider']}/{img['model']}":
+            lines.append(
+                f"[WARN] OhMyGame default image model mismatch: config={img['provider']}/{img['model']} vs omg={live_img}"
+            )
+        else:
+            lines.append(f"[OK]   OhMyGame default image model: {img['provider']}/{img['model']}")
+    elif omg_defs.get("image"):
+        lines.append(f"[OK]   OhMyGame default image model (from omg config): {omg_defs['image']}")
     else:
         lines.append("[WARN] OhMyGame default image model is unset (required for visual generation in ohmygame-design)")
 
@@ -642,6 +943,8 @@ def format_doctor_report(
         slot = defaults.get(cat) or {}
         if slot.get("provider") and slot.get("model"):
             lines.append(f"[OK]   OhMyGame default {cat} model: {slot['provider']}/{slot['model']}")
+        elif omg_defs.get(cat):
+            lines.append(f"[OK]   OhMyGame default {cat} model (from omg config): {omg_defs[cat]}")
         else:
             lines.append(f"[INFO] OhMyGame default {cat} model: unset (optional)")
 

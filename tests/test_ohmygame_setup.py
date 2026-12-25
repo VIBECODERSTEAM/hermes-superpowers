@@ -403,24 +403,36 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     )
     secret_iter = iter(["sk-gemini-secret-999", "sk-openrouter-secret-888"])
     monkeypatch.setattr(getpass, "getpass", lambda _prompt="": next(secret_iter))
+    monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: True)
+    synced_cfg: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        ohmygame_env,
+        "set_omg_config_value",
+        lambda _bin, k, v: (synced_cfg.append((k, v)) or {"ok": True, "key": k, "value": v}),
+    )
+    monkeypatch.setattr(
+        ohmygame_env,
+        "fetch_provider_models",
+        lambda _bin, **_kw: {"ok": True, "models": ["gemini-nano-banana-2.1", "gemini-2.5-pro"]},
+    )
 
     # Prompt sequence:
     # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
     # Stage 2 opt-in: "y"
-    # 2A (both omg & bash auto-detected — no path prompts!): write shellPath to settings.json ("n"), default_classification ("designed")
-    # 2B: lan_address ("hermes-lan.local"), pair now ("n")
-    # 2C Provider google-gemini: enable ("y"), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro"), configure key now ("y")
-    # 2C Gateway openrouter: enable ("y"), enabled_models ("openai/gpt-image-1"), configure key now ("y")
-    # 2C Extra custom provider?: "n"
-    # 2D Defaults: image ("google-gemini/gemini-nano-banana-2.1"), video (""), 3d (""), audio (""), language ("") [pick in chat]
+    # 2A (both omg & bash auto-detected): write shellPath ("n"), default_classification ("designed")
+    # 2B: lan_address ("hermes-lan.local"), browser_port ("48121"), pair now ("n")
+    # 2C Provider google-gemini: enable ("y"), auth choice ("1" API key), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro")
+    # 2C Gateway openrouter: enable ("y"), auth choice ("1" API key), enabled_models ("openai/gpt-image-1")
+    # 2C Custom provider?: "n"
+    # 2D Defaults: image ("google-gemini/gemini-nano-banana-2.1"), video (""), 3d (""), audio (""), language ("")
     # 2E Plugins: plugins ("godot"), program for godot ("")
     answers = iter([
         "1", "1", "", "", "", "",
         "y",
         "n", "designed",
-        "hermes-lan.local", "n",
-        "y", "gemini-nano-banana-2.1,gemini-2.5-pro", "y",
-        "y", "openai/gpt-image-1", "y",
+        "hermes-lan.local", "48121", "n",
+        "y", "1", "gemini-nano-banana-2.1,gemini-2.5-pro",
+        "y", "1", "openai/gpt-image-1",
         "n",
         "google-gemini/gemini-nano-banana-2.1", "", "", "", "",
         "godot", "",
@@ -452,7 +464,8 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     assert omg["enabled"] is True
     assert omg["default_classification"] == "designed"
     assert omg["lan_address"] == "hermes-lan.local"
-    assert omg["browser_port"] == 0
+    assert omg["browser_port"] == 48121
+    assert synced_cfg == [("gen.image", "google-gemini/gemini-nano-banana-2.1")]
     assert omg["providers"]["google-gemini"]["enabled"] is True
     assert omg["providers"]["google-gemini"]["enabled_models"] == ["gemini-nano-banana-2.1", "gemini-2.5-pro"]
     assert omg["providers"]["openrouter"]["kind"] == "gateway"
@@ -760,15 +773,16 @@ def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
         lambda: (installed_calls.append(True) or {"ok": True, "shell_path": str(fake_bash)}),
     )
 
+    monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: True)
     spoken: list[str] = []
     # 2A: check omg again ("1"), install bash ("y"), write shellPath ("y"), default_classification ("ask")
-    # 2B: lan (""), pair now ("n")
-    # 2C: add manual provider ("n")
+    # 2B: lan (""), port ("48121"), pair now ("n")
+    # 2C: add custom provider ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "1", "y", "y", "ask",
-        "", "n",
+        "", "48121", "n",
         "n",
         "", "", "", "", "",
         "",
@@ -901,16 +915,18 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
         "list_lan_devices",
         lambda _bin, lan_address="": [{"name": "win10-browser"}],
     )
+    port_checks = iter([False, True])
+    monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: next(port_checks))
 
     spoken: list[str] = []
     # 2A: default_classification ("designed")  [omg, bash, shellPath already OK]
-    # 2B: lan ("hermes-lan.local"), pair now ("y"), press Enter after opening ("")
-    # 2C: add manual ("n")
+    # 2B: lan ("hermes-lan.local"), port ("48121"), recheck port ("1"), pair now ("y"), press Enter after opening ("")
+    # 2C: add custom ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "designed",
-        "hermes-lan.local", "y", "",
+        "hermes-lan.local", "48121", "1", "y", "",
         "n",
         "", "", "", "", "",
         "",
@@ -920,7 +936,110 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
     assert res["browser_port"] == 4567
     assert "SECRET-ONE-TIME-CODE" not in json.dumps(res)
     out = "\n".join(spoken)
+    assert "omg serve --port 48121 --idle-timeout 0" in out
+    assert "ufw allow" in out
     assert "http://hermes-lan.local:4567/pair#SECRET-ONE-TIME-CODE" in out
-    assert "Detected browser port: 4567" in out
     assert "Paired LAN devices verified: 1" in out
+
+
+def test_ohmygame_provider_fetch_add_config_and_doctor_port_mismatch(monkeypatch, tmp_path):
+    import ohmygame_env
+
+    # 1. format_serve_instructions
+    inst = "\n".join(ohmygame_env.format_serve_instructions("hermes-lan.local", 48121, idle_timeout=0))
+    assert "ufw allow" in inst
+    assert "omg serve --port 48121 --idle-timeout 0" in inst
+
+    # 2. fetch_provider_models unwraps result.data and redacts key on error
+    monkeypatch.setattr(
+        ohmygame_env,
+        "run_omg_json",
+        lambda _bin, sub_args, **_kw: {
+            "ok": True,
+            "data": {"ok": True, "result": {"data": {"models": [{"id": "m-alpha"}, "m-beta"]}}},
+        },
+    )
+    fres = ohmygame_env.fetch_provider_models("/bin/omg", url="https://relay.example/v1", api_key="sk-secret")
+    assert fres["ok"] is True
+    assert fres["models"] == ["m-alpha", "m-beta"]
+
+    monkeypatch.setattr(
+        ohmygame_env,
+        "run_omg_json",
+        lambda _bin, sub_args, **_kw: {"ok": False, "error": "bad key sk-secret"},
+    )
+    fbad = ohmygame_env.fetch_provider_models("/bin/omg", url="https://relay.example/v1", api_key="sk-secret")
+    assert fbad["ok"] is False
+    assert "sk-secret" not in fbad["error"]
+
+    # 3. add_custom_provider uses shell=False and redacts key on error
+    calls: list[tuple[list[str], bool]] = []
+
+    def _fake_add(argv, **kwargs):
+        calls.append((list(argv), bool(kwargs.get("shell", False))))
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="denied sk-add-secret")
+
+    monkeypatch.setattr(ohmygame_env.subprocess, "run", _fake_add)
+    ares = ohmygame_env.add_custom_provider(
+        "/bin/omg",
+        name="my-relay",
+        url="https://relay.example/v1",
+        api="openai-completions",
+        auth="api_key",
+        models=["m-alpha"],
+        api_key="sk-add-secret",
+    )
+    assert ares["ok"] is False
+    assert "sk-add-secret" not in ares["error"]
+    assert calls[0][1] is False
+    assert calls[0][0][:4] == ["/bin/omg", "provider", "add", "my-relay"]
+
+    # 4. get_omg_config_defaults parses real `omg config list` output
+    monkeypatch.setattr(
+        ohmygame_env.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout="gen.image = gemini-nano-banana-2.1\ngen.video = (unset)\ngen.3d = meshy-4\ngen.audio = (unset)\ncloud.url = https://cloud.ohmygame.ai (default)\n",
+            stderr="",
+        ),
+    )
+    defs = ohmygame_env.get_omg_config_defaults("/bin/omg")
+    assert defs == {"image": "gemini-nano-banana-2.1", "video": "", "3d": "meshy-4", "audio": ""}
+
+    # 5. doctor flags closed port and gen.image mismatch
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    dlines, dok = ohmygame_env.format_doctor_report(
+        {
+            "enabled": True,
+            "lan_address": "hermes-lan.local",
+            "browser_port": 48121,
+            "defaults": {"image": {"provider": "openai", "model": "gpt-image-1"}},
+        },
+        probe={
+            "cli_found": True,
+            "cli_path": "/bin/omg",
+            "cli_version": "0.0.0-beta.6.3",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "shell_path_setting": str(fake_bash),
+            "shell_path_setting_source": "/home/u/.pi/agent/settings.json",
+            "shell_path_setting_valid": True,
+            "engine_running": True,
+            "engine_port": 48121,
+            "port_open": False,
+            "devices": [{"name": "pc"}],
+            "providers": [],
+            "omg_defaults": {"image": "gemini-nano-banana-2.1", "video": "", "3d": "", "audio": ""},
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+    assert dok is True
+    joined = "\n".join(dlines)
+    assert "not reachable" in joined
+    assert "omg serve --port 48121 --idle-timeout 0" in joined
+    assert "mismatch" in joined
 
