@@ -127,6 +127,8 @@ def test_find_omg_binary_and_shell_path(tmp_path, monkeypatch):
     fake_omg.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_bash = tmp_path / "bash.exe"
     fake_bash.write_text("", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
 
     assert ohmygame_env.find_omg_binary(str(fake_omg)) == str(fake_omg)
     assert ohmygame_env.find_shell_path(str(fake_bash)) == str(fake_bash)
@@ -335,6 +337,8 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     fake_omg.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_bash = tmp_path / "bash.exe"
     fake_bash.write_text("", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
 
     monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "hexlords")
     monkeypatch.setattr(_hermes, "current_profile", lambda: "hexlords")
@@ -403,7 +407,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Prompt sequence:
     # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
     # Stage 2 opt-in: "y"
-    # 2A: cli_path (""), shell_path (""), default_classification ("designed")
+    # 2A: cli_path (""), shell_path (""), write shellPath to settings.json ("n"), default_classification ("designed")
     # 2B: lan_address ("hermes-lan.local"), browser_port ("4321")
     # 2C Provider google-gemini: enable ("y"), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro"), configure key now ("y")
     # 2C Gateway openrouter: enable ("y"), enabled_models ("openai/gpt-image-1"), configure key now ("y")
@@ -413,7 +417,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     answers = iter([
         "1", "1", "", "", "", "",
         "y",
-        "", "", "designed",
+        "", "", "n", "designed",
         "hermes-lan.local", "4321",
         "y", "gemini-nano-banana-2.1,gemini-2.5-pro", "y",
         "y", "openai/gpt-image-1", "y",
@@ -572,3 +576,115 @@ def test_cli_setup_ohmygame_flags_and_status_and_doctor(fake_hermes_env, monkeyp
     bad_doc_out = capsys.readouterr().out
     assert "[FAIL]" in bad_doc_out
     assert "https://www.ohmygame.ai/docs" in bad_doc_out
+
+
+# ---------------------------------------------------------------------------
+# 5. Ubuntu bash & Pi/OhMyGame shellPath read/write/doctor/setup
+# ---------------------------------------------------------------------------
+
+
+def test_shell_path_read_write_preserves_existing_settings_and_validates(tmp_path, monkeypatch):
+    import ohmygame_env
+
+    pi_dir = tmp_path / ".pi" / "agent"
+    pi_dir.mkdir(parents=True)
+    pi_settings = pi_dir / "settings.json"
+    pi_settings.write_text(json.dumps({"theme": "dark", "defaultProvider": "deepseek"}), encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_dir))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+
+    val, src = ohmygame_env.read_shell_path_setting()
+    assert val == ""
+    assert src == ""
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Non-existent shell path rejected
+    bad = ohmygame_env.write_pi_shell_path(str(tmp_path / "no-bash"))
+    assert bad["ok"] is False
+
+    # Valid write preserves unrelated keys
+    ok = ohmygame_env.write_pi_shell_path(str(fake_bash))
+    assert ok["ok"] is True
+    assert ok["path"] == str(pi_settings)
+    data = json.loads(pi_settings.read_text(encoding="utf-8"))
+    assert data["theme"] == "dark"
+    assert data["defaultProvider"] == "deepseek"
+    assert data["shellPath"] == str(fake_bash)
+
+    val2, src2 = ohmygame_env.read_shell_path_setting()
+    assert val2 == str(fake_bash)
+    assert src2 == str(pi_settings)
+
+
+def test_doctor_reports_shell_path_setting_ok_unset_and_broken(tmp_path):
+    import ohmygame_env
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    base_cfg = {
+        "enabled": True,
+        "cli_path": "/usr/local/bin/omg",
+        "shell_path": str(fake_bash),
+        "lan_address": "hermes-lan.local",
+        "browser_port": 4321,
+        "defaults": {"image": {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}},
+    }
+    base_probe = {
+        "cli_found": True,
+        "cli_path": "/usr/local/bin/omg",
+        "cli_version": "0.5.0",
+        "shell_found": True,
+        "shell_path": str(fake_bash),
+        "shell_path_setting": "",
+        "shell_path_setting_source": "",
+        "shell_path_setting_valid": False,
+        "engine_running": True,
+        "engine_port": 4321,
+        "devices": [{"name": "pc"}],
+        "providers": [],
+        "plugins": [],
+        "account": {"signed_in": False},
+    }
+
+    # Unset shellPath -> WARN
+    lines_unset, ok_unset = ohmygame_env.format_doctor_report(base_cfg, probe=base_probe)
+    assert ok_unset is True
+    assert any("shellpath" in l.lower() and "[warn]" in l.lower() for l in lines_unset)
+
+    # Set & valid -> OK
+    ok_probe = dict(base_probe, shell_path_setting=str(fake_bash), shell_path_setting_source="/home/u/.pi/agent/settings.json", shell_path_setting_valid=True)
+    lines_ok, ok_flag = ohmygame_env.format_doctor_report(base_cfg, probe=ok_probe)
+    assert ok_flag is True
+    assert any("shellpath" in l.lower() and "[ok]" in l.lower() for l in lines_ok)
+
+    # Set but points to missing file -> WARN
+    broken_probe = dict(base_probe, shell_path_setting="/nonexistent/bash", shell_path_setting_source="/home/u/.pi/agent/settings.json", shell_path_setting_valid=False)
+    lines_bad, ok_bad = ohmygame_env.format_doctor_report(base_cfg, probe=broken_probe)
+    assert ok_bad is True
+    assert any("missing" in l.lower() and "shellpath" in l.lower() and "[warn]" in l.lower() for l in lines_bad)
+
+
+def test_cli_setup_writes_shell_path_flag_non_interactively(fake_hermes_env, monkeypatch, tmp_path):
+    import cli
+
+    pi_dir = tmp_path / ".pi" / "agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_dir))
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args([
+        "setup",
+        "--ohmygame", "on",
+        "--ohmygame-shell-path", str(fake_bash),
+        "--ohmygame-write-shell-path",
+        "--non-interactive",
+    ])
+    assert cli.handle_cli(args) == 0
+    settings_file = pi_dir / "settings.json"
+    assert settings_file.is_file()
+    assert json.loads(settings_file.read_text(encoding="utf-8"))["shellPath"] == str(fake_bash)
+

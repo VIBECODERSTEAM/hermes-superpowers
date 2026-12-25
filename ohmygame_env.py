@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,70 @@ def find_shell_path(shell_path: str = "") -> str | None:
         if posix_cand.is_file():
             return str(posix_cand)
     return None
+
+
+def pi_settings_path() -> Path:
+    """Return the global Pi / OhMyGame built-in agent ``settings.json`` path."""
+    override = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    if override:
+        return Path(override).expanduser() / "settings.json"
+    return Path.home() / ".pi" / "agent" / "settings.json"
+
+
+def _candidate_shell_settings_paths() -> list[Path]:
+    paths: list[Path] = [pi_settings_path()]
+    omg_home = os.environ.get("OMG_HOME", "").strip()
+    paths.append((Path(omg_home).expanduser() if omg_home else (Path.home() / ".ohmygame")) / "settings.json")
+    return paths
+
+
+def read_shell_path_setting() -> tuple[str, str]:
+    """Read ``shellPath`` from Pi / OhMyGame ``settings.json``; returns ``(value, source_path)``."""
+    for cand in _candidate_shell_settings_paths():
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            val = str(data.get("shellPath") or "").strip()
+            if val:
+                return val, str(cand)
+    return "", ""
+
+
+def write_pi_shell_path(shell_path: str, settings_path: Path | None = None) -> dict[str, Any]:
+    """Atomically set ``shellPath`` in Pi / OhMyGame ``settings.json`` while preserving existing keys."""
+    raw = str(shell_path or "").strip()
+    if not raw or not Path(raw).expanduser().is_file():
+        return {"ok": False, "error": f"Shell binary not found at: {raw!r}"}
+    target = settings_path or pi_settings_path()
+    data: dict[str, Any] = {}
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = dict(loaded)
+        except (OSError, ValueError):
+            return {"ok": False, "error": f"Cannot parse existing JSON in {target}"}
+    data["shellPath"] = raw
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".omg-settings-", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target)
+    except Exception as exc:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        return {"ok": False, "error": f"Failed to write {target}: {exc}"}
+    return {"ok": True, "path": str(target), "shellPath": raw}
 
 
 def detect_lan_ip() -> str:
@@ -230,12 +295,18 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
     shell_bin = find_shell_path(str(cfg.get("shell_path") or ""))
     lan_addr = str(cfg.get("lan_address") or "")
 
+    shell_setting_val, shell_setting_src = read_shell_path_setting()
+    shell_setting_valid = bool(shell_setting_val and Path(shell_setting_val).expanduser().is_file())
+
     probe: dict[str, Any] = {
         "cli_found": bool(omg_bin),
         "cli_path": omg_bin,
         "cli_version": "",
         "shell_found": bool(shell_bin),
         "shell_path": shell_bin,
+        "shell_path_setting": shell_setting_val,
+        "shell_path_setting_source": shell_setting_src,
+        "shell_path_setting_valid": shell_setting_valid,
         "engine_running": False,
         "engine_port": 0,
         "devices": [],
@@ -374,13 +445,34 @@ def format_doctor_report(
         else:
             lines.append("[WARN] OhMyGame engine is not running (auto-starts on first `omg` command or run `omg status`)")
 
-    # 2. POSIX Shell (Git Bash on Windows / bash on Linux)
+    # 2. POSIX Shell (bash on Ubuntu/Linux or Git Bash on Windows) & shellPath setting
     if probe.get("shell_found"):
         lines.append(f"[OK]   OhMyGame shell (Git Bash / bash) found: {probe.get('shell_path')}")
     else:
-        lines.append(
-            "[WARN] No POSIX shell found for OhMyGame built-in agent (needed for `omg play` / `omg gen image`). "
+        install_hint = (
             "Install Git Bash (Windows) or set `shellPath` in OhMyGame Settings."
+            if os.name == "nt"
+            else "Install bash (`sudo apt-get install -y bash`) or set `shellPath` in OhMyGame Settings."
+        )
+        lines.append(
+            f"[WARN] No POSIX shell found for OhMyGame built-in agent (needed for `omg play` / `omg gen image`). {install_hint}"
+        )
+
+    sp_val = str(probe.get("shell_path_setting") or "").strip()
+    sp_src = str(probe.get("shell_path_setting_source") or "").strip()
+    if sp_val:
+        if probe.get("shell_path_setting_valid"):
+            lines.append(f"[OK]   OhMyGame shellPath configured: {sp_val} ({sp_src})")
+        else:
+            lines.append(
+                f"[WARN] OhMyGame shellPath points to missing file: {sp_val} ({sp_src}) — "
+                "run `hermes superpowers setup --ohmygame-shell-path /bin/bash --ohmygame-write-shell-path`"
+            )
+    elif "shell_path_setting" in probe:
+        default_bash = probe.get("shell_path") or ("/bin/bash" if os.name != "nt" else "<Git Bash path>")
+        lines.append(
+            f"[WARN] OhMyGame shellPath is not defined in {pi_settings_path()} — "
+            f"run `hermes superpowers setup` (recommended: {default_bash})"
         )
 
     # 3. LAN & Browser access

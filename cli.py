@@ -76,6 +76,11 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
     )
     sp_setup.add_argument("--ohmygame-cli-path", default=None, help="Explicit path to the `omg` binary (blank = auto-detect)")
     sp_setup.add_argument("--ohmygame-shell-path", default=None, help="Explicit POSIX shell / Git Bash path for OhMyGame's built-in agent")
+    sp_setup.add_argument(
+        "--ohmygame-write-shell-path",
+        action="store_true",
+        help="Also write shellPath into ~/.pi/agent/settings.json (Pi / OhMyGame built-in agent settings)",
+    )
     sp_setup.add_argument("--ohmygame-lan-address", default=None, help="Trusted-LAN IP/host for OhMyGame browser pairing (OMG_LAN_ADDRESS)")
     sp_setup.add_argument("--ohmygame-port", type=int, default=None, help="OhMyGame HTTP browser port (0 = auto-detected)")
     sp_setup.add_argument(
@@ -439,6 +444,7 @@ def _has_explicit_flags(args: Any) -> bool:
         "ohmygame",
         "ohmygame_cli_path",
         "ohmygame_shell_path",
+        "ohmygame_write_shell_path",
         "ohmygame_lan_address",
         "ohmygame_port",
         "ohmygame_default_classification",
@@ -555,10 +561,30 @@ def _run_ohmygame_setup_interactive(
     )
     detected_shell = omg["shell_path"] or ohmygame_env.find_shell_path("") or ""
     omg["shell_path"] = _prompt_str(
-        "POSIX shell / Git Bash path for built-in agent (blank = auto-detect)",
+        "POSIX shell / bash path for built-in agent (blank = auto-detect)",
         detected_shell,
         ask,
     )
+    resolved_shell = ohmygame_env.find_shell_path(omg["shell_path"])
+    cur_setting_val, cur_setting_src = ohmygame_env.read_shell_path_setting()
+    if cur_setting_val:
+        say(f"  [INFO] Current shellPath setting: {cur_setting_val} ({cur_setting_src})")
+    else:
+        say(f"  [INFO] shellPath is not yet defined in {ohmygame_env.pi_settings_path()}")
+    if resolved_shell and cur_setting_val != resolved_shell:
+        if _prompt_bool(
+            f"  Write \"shellPath\": \"{resolved_shell}\" to {ohmygame_env.pi_settings_path()}?",
+            True,
+            ask,
+        ):
+            wres = ohmygame_env.write_pi_shell_path(resolved_shell)
+            if wres.get("ok"):
+                say(f"  [OK] Updated shellPath in {wres['path']}")
+            else:
+                say(f"  [WARN] Could not update shellPath: {wres.get('error')}")
+    elif not resolved_shell:
+        hint = "Install Git Bash" if sys.platform == "win32" else "Run: sudo apt-get update && sudo apt-get install -y bash"
+        say(f"  [WARN] No bash shell found on this machine. {hint}")
     omg["default_classification"] = _prompt_choice(
         "Default brainstorming routing classification",
         omg["default_classification"],
@@ -1092,6 +1118,7 @@ def run_setup(
                 "ohmygame",
                 "ohmygame_cli_path",
                 "ohmygame_shell_path",
+                "ohmygame_write_shell_path",
                 "ohmygame_lan_address",
                 "ohmygame_port",
                 "ohmygame_default_classification",
@@ -1127,6 +1154,13 @@ def run_setup(
                     omg_next["cli_path"] = str(args.ohmygame_cli_path).strip()
                 if getattr(args, "ohmygame_shell_path", None) is not None:
                     omg_next["shell_path"] = str(args.ohmygame_shell_path).strip()
+                if getattr(args, "ohmygame_write_shell_path", False):
+                    target_sh = ohmygame_env.find_shell_path(omg_next["shell_path"])
+                    if not target_sh:
+                        raise ValueError("Cannot write shellPath: no valid bash shell binary found.")
+                    wres = ohmygame_env.write_pi_shell_path(target_sh)
+                    if not wres.get("ok"):
+                        raise ValueError(str(wres.get("error") or "Failed to write shellPath"))
                 if getattr(args, "ohmygame_lan_address", None) is not None:
                     omg_next["lan_address"] = str(args.ohmygame_lan_address).strip()
                 if getattr(args, "ohmygame_port", None) is not None:
