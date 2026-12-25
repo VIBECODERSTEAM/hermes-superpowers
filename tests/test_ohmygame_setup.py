@@ -783,3 +783,69 @@ def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
     settings_file = tmp_path / ".pi" / "agent" / "settings.json"
     assert json.loads(settings_file.read_text(encoding="utf-8"))["shellPath"] == str(fake_bash)
 
+
+def test_probe_parses_real_omg_beta_result_data_envelope(tmp_path, monkeypatch):
+    import ohmygame_env
+
+    fake_omg = tmp_path / "omg"
+    fake_omg.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+
+    def _fake_run(_omg_bin, sub_args, **_kwargs):
+        if sub_args == ["status"]:
+            return {
+                "ok": True,
+                "data": {
+                    "ok": True,
+                    "result": {
+                        "text": "Engine 0.0.0-beta.6.3",
+                        "data": {
+                            "engineVersion": "0.0.0-beta.6.3",
+                            "pid": 2406612,
+                            "platform": "linux",
+                            "uptimeMs": 246,
+                            "jobsRunning": 0,
+                            "home": str(tmp_path / ".ohmygame"),
+                        },
+                    },
+                },
+            }
+        if sub_args == ["device", "list"]:
+            return {"ok": True, "data": {"ok": True, "result": {"data": {"devices": [{"name": "win-pc"}]}}}}
+        if sub_args == ["provider", "list"]:
+            return {
+                "ok": True,
+                "data": {
+                    "ok": True,
+                    "result": {
+                        "data": {
+                            "providers": [
+                                {"id": "deepseek", "name": "DeepSeek", "configured": True, "enabled": True}
+                            ]
+                        }
+                    },
+                },
+            }
+        if sub_args == ["plugin", "list"]:
+            return {"ok": True, "data": {"ok": True, "result": {"data": {"plugins": [{"name": "godot", "enabled": True}]}}}}
+        if sub_args == ["account", "status"]:
+            return {"ok": True, "data": {"ok": True, "result": {"data": {"signedIn": False}}}}
+        return {"ok": True, "data": {"ok": True, "result": {"data": {"models": []}}}}
+
+    monkeypatch.setattr(ohmygame_env, "run_omg_json", _fake_run)
+    monkeypatch.setattr(ohmygame_env, "_probe_version", lambda _bin: "")
+
+    probe = ohmygame_env.probe_ohmygame_environment(
+        {"enabled": True, "cli_path": str(fake_omg), "shell_path": str(fake_bash)}
+    )
+    assert probe["cli_found"] is True
+    assert probe["engine_running"] is True
+    assert probe["cli_version"] == "0.0.0-beta.6.3"
+    assert probe["omg_home"] == str(tmp_path / ".ohmygame")
+    assert len(probe["devices"]) == 1
+    assert probe["providers"][0]["id"] == "deepseek"
+    assert probe["plugins"][0]["name"] == "godot"
+

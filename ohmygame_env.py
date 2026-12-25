@@ -268,12 +268,23 @@ def set_provider_key(
     return {"ok": True, "provider": prov}
 
 
+def _unwrap_omg_data(data: Any) -> Any:
+    """Unwrap OhMyGame v1 envelope ``{"ok": true, "result": {"data": ..., "text": ...}}``."""
+    if isinstance(data, dict) and isinstance(data.get("result"), dict):
+        inner = data["result"]
+        if "data" in inner:
+            return inner["data"]
+        return inner
+    return data
+
+
 def _extract_list(data: Any, *keys: str) -> list[dict[str, Any]]:
-    if isinstance(data, list):
-        return [item for item in data if isinstance(item, dict)]
-    if isinstance(data, dict):
+    unwrapped = _unwrap_omg_data(data)
+    if isinstance(unwrapped, list):
+        return [item for item in unwrapped if isinstance(item, dict)]
+    if isinstance(unwrapped, dict):
         for k in keys:
-            val = data.get(k)
+            val = unwrapped.get(k)
             if isinstance(val, list):
                 return [item for item in val if isinstance(item, dict)]
     return []
@@ -347,13 +358,23 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
 
     st = run_omg_json(omg_bin, ["status"], lan_address=lan_addr)
     if st.get("ok") and isinstance(st.get("data"), dict):
-        d = st["data"]
-        probe["engine_running"] = bool(d.get("running") or str(d.get("status") or "").lower() in {"running", "ok", "online"})
-        raw_port = d.get("port") or d.get("httpPort") or d.get("http_port") or 0
-        try:
-            probe["engine_port"] = int(raw_port)
-        except (TypeError, ValueError):
-            probe["engine_port"] = 0
+        raw_st = st["data"]
+        d = _unwrap_omg_data(raw_st)
+        if isinstance(d, dict):
+            probe["engine_running"] = bool(
+                d.get("running")
+                or str(d.get("status") or "").lower() in {"running", "ok", "online"}
+                or (raw_st.get("ok") is True and (d.get("pid") or d.get("engineVersion")))
+            )
+            if d.get("engineVersion") and not probe["cli_version"]:
+                probe["cli_version"] = str(d["engineVersion"])[:64]
+            raw_port = d.get("port") or d.get("httpPort") or d.get("http_port") or 0
+            try:
+                probe["engine_port"] = int(raw_port)
+            except (TypeError, ValueError):
+                probe["engine_port"] = 0
+            if d.get("home"):
+                probe["omg_home"] = str(d["home"])
     elif st.get("error"):
         probe["errors"].append(f"status: {st['error']}")
 
@@ -400,10 +421,11 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
 
     acct = run_omg_json(omg_bin, ["account", "status"], lan_address=lan_addr)
     if acct.get("ok") and isinstance(acct.get("data"), dict):
-        ad = acct["data"]
-        probe["account"] = {
-            "signed_in": bool(ad.get("signed_in") or ad.get("signedIn") or ad.get("authenticated")),
-        }
+        ad = _unwrap_omg_data(acct["data"])
+        if isinstance(ad, dict):
+            probe["account"] = {
+                "signed_in": bool(ad.get("signed_in") or ad.get("signedIn") or ad.get("authenticated")),
+            }
 
     return probe
 
