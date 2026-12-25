@@ -17,6 +17,7 @@ Announce: "I'm using superpowers:ohmygame-design to prepare and review the graph
 - Ask the user to run API key and OAuth commands manually in Windows `cmd` over SSH. Print exact commands for the user to copy.
 - Exit codes: `0` done · `5` running (`omg job wait <id>` or watch in browser) · `6` unknown (`omg jobs --running --json` first) · `7` preview only (show preview, ask approval, rerun with `--yes`).
 - If `omg` is absent, ask the user to install OhMyGame from https://www.ohmygame.ai/docs in their host terminal, then verify with `omg --version`.
+- Use the built-in `OhMyGame` agent (connected Providers) by default. Read configured defaults from `superpowers.ohmygame` (`cli_path`, `shell_path`, `lan_address`, `browser_port`, `providers`, `defaults.image/video/3d/audio`, optional `defaults.language`, `plugins`, `plugin_programs`). When `defaults.language` is unset, list enabled Language models from connected Providers and let the user pick one in the chat session.
 
 ## Step 0A: Workspace init
 

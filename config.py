@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+_DEFAULT_OHMYGAME_MODEL_SLOT: dict[str, str] = {"provider": "", "model": ""}
+
+OHMYGAME_MODEL_CATEGORIES: tuple[str, ...] = ("language", "image", "video", "3d", "audio")
+OHMYGAME_CLASSIFICATIONS: tuple[str, ...] = ("ask", "designed", "non-designed")
+OHMYGAME_PROVIDER_KINDS: tuple[str, ...] = ("provider", "gateway")
+
 DEFAULTS: dict[str, Any] = {
     "mom": {"provider": "", "model": ""},
     "worker_review_failures_before_mom": 2,
@@ -11,6 +17,18 @@ DEFAULTS: dict[str, Any] = {
     "deepseek_offpeak_only": False,
     "calling_mom_verify_gate": "auto",
     "max_worker_verify_runs": 2,
+    "ohmygame": {
+        "enabled": False,
+        "cli_path": "",
+        "shell_path": "",
+        "lan_address": "",
+        "browser_port": 0,
+        "default_classification": "ask",
+        "providers": {},
+        "defaults": {cat: dict(_DEFAULT_OHMYGAME_MODEL_SLOT) for cat in OHMYGAME_MODEL_CATEGORIES},
+        "plugins": [],
+        "plugin_programs": {},
+    },
 }
 
 _DEFAULT_VERIFY_ALLOW = [
@@ -61,6 +79,123 @@ def _merge(default: Any, override: Any) -> Any:
     return default if override is None else override
 
 
+def _normalize_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in {"on", "true", "yes", "1"}:
+            return True
+        if norm in {"off", "false", "no", "0"}:
+            return False
+    return default
+
+
+def _normalize_ohmygame_config(raw_omg: Any) -> dict[str, Any]:
+    try:
+        from . import state
+    except ImportError:
+        import state
+
+    defaults = DEFAULTS["ohmygame"]
+    src = raw_omg if isinstance(raw_omg, dict) else {}
+
+    enabled = _normalize_bool(src.get("enabled"), default=False)
+    cli_path = str(src.get("cli_path") or "").strip()
+    shell_path = str(src.get("shell_path") or "").strip()
+    lan_address = str(src.get("lan_address") or "").strip()
+
+    raw_port = src.get("browser_port", 0)
+    try:
+        port = int(raw_port) if not isinstance(raw_port, bool) else 0
+    except (TypeError, ValueError):
+        port = 0
+    if port < 0 or port > 65535:
+        port = 0
+
+    cls_raw = str(src.get("default_classification") or "ask").strip().lower()
+    default_classification = cls_raw if cls_raw in OHMYGAME_CLASSIFICATIONS else "ask"
+
+    providers_out: dict[str, dict[str, Any]] = {}
+    raw_providers = src.get("providers")
+    if isinstance(raw_providers, dict):
+        for pid, pval in raw_providers.items():
+            clean_id = str(pid or "").strip()
+            if not clean_id or not isinstance(pval, dict):
+                continue
+            sanitized = state.strip_secret_fields(pval)
+            kind_raw = str(sanitized.get("kind") or "provider").strip().lower()
+            kind = kind_raw if kind_raw in OHMYGAME_PROVIDER_KINDS else "provider"
+            caps = [
+                str(c).strip().lower()
+                for c in (sanitized.get("capabilities") or [])
+                if str(c).strip()
+            ] if isinstance(sanitized.get("capabilities"), list) else []
+            enabled_models = [
+                str(m).strip()
+                for m in (sanitized.get("enabled_models") or [])
+                if str(m).strip()
+            ] if isinstance(sanitized.get("enabled_models"), list) else []
+            entry: dict[str, Any] = {
+                "enabled": _normalize_bool(sanitized.get("enabled"), default=False),
+                "kind": kind,
+                "capabilities": caps,
+                "enabled_models": enabled_models,
+            }
+            base_url = str(sanitized.get("base_url") or "").strip()
+            if base_url:
+                entry["base_url"] = base_url
+            api_key_env = str(sanitized.get("api_key_env") or "").strip()
+            if api_key_env:
+                entry["api_key_env"] = api_key_env
+            providers_out[clean_id] = entry
+
+    defaults_out: dict[str, dict[str, str]] = {}
+    raw_defaults = src.get("defaults")
+    raw_defaults = raw_defaults if isinstance(raw_defaults, dict) else {}
+    for cat in OHMYGAME_MODEL_CATEGORIES:
+        slot = raw_defaults.get(cat)
+        if isinstance(slot, dict):
+            clean_slot = state.strip_secret_fields(slot)
+            prov = str(clean_slot.get("provider") or "").strip()
+            mod = str(clean_slot.get("model") or "").strip()
+            defaults_out[cat] = {"provider": prov, "model": mod} if (prov and mod) else {"provider": "", "model": ""}
+        else:
+            defaults_out[cat] = {"provider": "", "model": ""}
+
+    raw_plugins = src.get("plugins")
+    plugins_out: list[str] = []
+    seen_plugins: set[str] = set()
+    if isinstance(raw_plugins, list):
+        for p in raw_plugins:
+            name = str(p or "").strip()
+            if name and name not in seen_plugins:
+                seen_plugins.add(name)
+                plugins_out.append(name)
+
+    plugin_programs_out: dict[str, str] = {}
+    raw_programs = src.get("plugin_programs")
+    if isinstance(raw_programs, dict):
+        for k, v in raw_programs.items():
+            name = str(k or "").strip()
+            path_val = str(v or "").strip()
+            if name and path_val:
+                plugin_programs_out[name] = path_val
+
+    return {
+        "enabled": enabled,
+        "cli_path": cli_path,
+        "shell_path": shell_path,
+        "lan_address": lan_address,
+        "browser_port": port,
+        "default_classification": default_classification,
+        "providers": providers_out,
+        "defaults": defaults_out,
+        "plugins": plugins_out,
+        "plugin_programs": plugin_programs_out,
+    } if defaults else {}
+
+
 def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Overlay ``superpowers:`` from Hermes config onto typed defaults."""
     if raw_config is None:
@@ -90,6 +225,7 @@ def load_superpowers_config(raw_config: dict[str, Any] | None = None) -> dict[st
             cfg["calling_mom_verify_gate"] = "off"
         else:
             cfg["calling_mom_verify_gate"] = "auto"
+    cfg["ohmygame"] = _normalize_ohmygame_config(section.get("ohmygame") if isinstance(section, dict) else None)
     return cfg
 
 

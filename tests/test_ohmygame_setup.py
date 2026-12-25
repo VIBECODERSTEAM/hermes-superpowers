@@ -1,0 +1,574 @@
+"""Tests for OhMyGame setup wizard stages, config schema, gateway/provider setup, shell probe, status, and doctor."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+# ---------------------------------------------------------------------------
+# 1. Config schema defaults, validation, and secret stripping
+# ---------------------------------------------------------------------------
+
+
+def test_ohmygame_config_defaults_and_validation():
+    import config
+
+    cfg = config.load_superpowers_config({})
+    omg = cfg["ohmygame"]
+    assert omg["enabled"] is False
+    assert omg["cli_path"] == ""
+    assert omg["shell_path"] == ""
+    assert omg["lan_address"] == ""
+    assert omg["browser_port"] == 0
+    assert omg["default_classification"] == "ask"
+    assert omg["providers"] == {}
+    assert omg["defaults"] == {
+        "language": {"provider": "", "model": ""},
+        "image": {"provider": "", "model": ""},
+        "video": {"provider": "", "model": ""},
+        "3d": {"provider": "", "model": ""},
+        "audio": {"provider": "", "model": ""},
+    }
+    assert omg["plugins"] == []
+    assert omg["plugin_programs"] == {}
+
+    # Valid overrides + secret stripping inside provider entries
+    custom = config.load_superpowers_config({
+        "superpowers": {
+            "ohmygame": {
+                "enabled": True,
+                "cli_path": "/usr/local/bin/omg",
+                "shell_path": "/bin/bash",
+                "lan_address": "hermes-lan.local",
+                "browser_port": 4321,
+                "default_classification": "designed",
+                "providers": {
+                    "google-gemini": {
+                        "enabled": True,
+                        "kind": "provider",
+                        "capabilities": ["language", "image"],
+                        "enabled_models": ["gemini-nano-banana-2.1"],
+                        "base_url": "",
+                        "api_key_env": "GEMINI_API_KEY",
+                        "api_key": "SHOULD-BE-STRIPPED",
+                    },
+                    "openrouter": {
+                        "enabled": True,
+                        "kind": "gateway",
+                        "capabilities": ["language", "image", "video"],
+                        "enabled_models": ["openai/gpt-image-1"],
+                    },
+                },
+                "defaults": {
+                    "image": {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"},
+                },
+                "plugins": ["godot", "blender"],
+                "plugin_programs": {"godot": "/usr/bin/godot4"},
+            }
+        }
+    })
+    omg_c = custom["ohmygame"]
+    assert omg_c["enabled"] is True
+    assert omg_c["browser_port"] == 4321
+    assert omg_c["default_classification"] == "designed"
+    assert "api_key" not in omg_c["providers"]["google-gemini"]
+    assert omg_c["providers"]["google-gemini"]["api_key_env"] == "GEMINI_API_KEY"
+    assert omg_c["providers"]["openrouter"]["kind"] == "gateway"
+    assert omg_c["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}
+    assert omg_c["defaults"]["language"] == {"provider": "", "model": ""}
+    assert omg_c["plugins"] == ["godot", "blender"]
+    assert omg_c["plugin_programs"] == {"godot": "/usr/bin/godot4"}
+
+    # Invalid port and classification clamp safely to defaults
+    bad = config.load_superpowers_config({
+        "superpowers": {
+            "ohmygame": {
+                "enabled": "yes",
+                "browser_port": 999999,
+                "default_classification": "bogus",
+                "providers": {"bad": {"kind": "alien", "enabled": True}},
+            }
+        }
+    })
+    assert bad["ohmygame"]["enabled"] is True
+    assert bad["ohmygame"]["browser_port"] == 0
+    assert bad["ohmygame"]["default_classification"] == "ask"
+    assert bad["ohmygame"]["providers"]["bad"]["kind"] == "provider"
+
+
+# ---------------------------------------------------------------------------
+# 2. ohmygame_env probes, gateways catalog, secret-safe key forwarding
+# ---------------------------------------------------------------------------
+
+
+def test_known_gateways_include_all_five_ohmygame_gateways():
+    import ohmygame_env
+
+    slugs = {g["id"] for g in ohmygame_env.KNOWN_GATEWAYS}
+    assert {
+        "openrouter",
+        "opencode-zen",
+        "opencode-go",
+        "vercel-ai-gateway",
+        "cloudflare-ai-gateway",
+    } <= slugs
+
+
+def test_find_omg_binary_and_shell_path(tmp_path, monkeypatch):
+    import ohmygame_env
+
+    fake_omg = tmp_path / "omg"
+    fake_omg.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bash = tmp_path / "bash.exe"
+    fake_bash.write_text("", encoding="utf-8")
+
+    assert ohmygame_env.find_omg_binary(str(fake_omg)) == str(fake_omg)
+    assert ohmygame_env.find_shell_path(str(fake_bash)) == str(fake_bash)
+
+    monkeypatch.setattr(ohmygame_env.shutil, "which", lambda name: str(fake_omg) if name == "omg" else None)
+    assert ohmygame_env.find_omg_binary("") == str(fake_omg)
+
+    monkeypatch.setattr(ohmygame_env.shutil, "which", lambda _name: None)
+    assert ohmygame_env.find_omg_binary(str(tmp_path / "missing-omg")) is None
+
+
+def test_run_omg_json_sets_headless_env_handles_errors_and_redacts_secrets(monkeypatch):
+    import ohmygame_env
+
+    captured: dict = {}
+
+    def _ok_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured["env"] = kwargs.get("env")
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout=json.dumps({"ok": True, "provider": "deepseek", "api_key": "sk-secret-123"}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(ohmygame_env.subprocess, "run", _ok_run)
+    res = ohmygame_env.run_omg_json("/bin/omg", ["provider", "list"])
+    assert res["ok"] is True
+    assert captured["argv"] == ["/bin/omg", "provider", "list", "--json"]
+    assert captured["env"]["OMG_NO_BROWSER"] == "1"
+    assert "api_key" not in res["data"]
+
+    # Timeout
+    def _timeout_run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, timeout=5)
+
+    monkeypatch.setattr(ohmygame_env.subprocess, "run", _timeout_run)
+    tres = ohmygame_env.run_omg_json("/bin/omg", ["status"], timeout_s=5)
+    assert tres["ok"] is False
+    assert "timed out" in tres["error"].lower()
+
+    # Malformed JSON
+    monkeypatch.setattr(
+        ohmygame_env.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="not-json", stderr=""),
+    )
+    jres = ohmygame_env.run_omg_json("/bin/omg", ["status"])
+    assert jres["ok"] is False
+    assert "json" in jres["error"].lower()
+
+
+def test_set_provider_key_uses_shell_false_and_never_leaks_key(monkeypatch):
+    import ohmygame_env
+
+    calls: list[tuple[list[str], bool]] = []
+
+    def _ok_run(argv, **kwargs):
+        calls.append((list(argv), bool(kwargs.get("shell", False))))
+        return subprocess.CompletedProcess(argv, 0, stdout="saved", stderr="")
+
+    monkeypatch.setattr(ohmygame_env.subprocess, "run", _ok_run)
+    ok = ohmygame_env.set_provider_key("/bin/omg", "deepseek", "sk-TOP-SECRET-KEY")
+    assert ok["ok"] is True
+    assert calls == [(["/bin/omg", "provider", "key", "deepseek", "sk-TOP-SECRET-KEY"], False)]
+    assert "sk-TOP-SECRET-KEY" not in json.dumps(ok)
+
+    # Failure stderr containing the secret must be redacted
+    def _fail_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="rejected sk-TOP-SECRET-KEY")
+
+    monkeypatch.setattr(ohmygame_env.subprocess, "run", _fail_run)
+    bad = ohmygame_env.set_provider_key("/bin/omg", "deepseek", "sk-TOP-SECRET-KEY")
+    assert bad["ok"] is False
+    assert "sk-TOP-SECRET-KEY" not in json.dumps(bad)
+
+
+def test_probe_and_doctor_lines_cover_disabled_healthy_missing_cli_and_warnings(tmp_path, monkeypatch):
+    import ohmygame_env
+
+    # 1. Disabled -> info only, ok=True
+    dis_lines, dis_ok = ohmygame_env.format_doctor_report({"enabled": False}, probe=None)
+    assert dis_ok is True
+    assert any("disabled" in line.lower() for line in dis_lines)
+
+    # 2. Enabled + omg missing -> FAIL (ok=False) + docs URL (no curl|sh)
+    missing_probe = ohmygame_env.probe_ohmygame_environment(
+        {"enabled": True, "cli_path": str(tmp_path / "no-omg"), "shell_path": str(tmp_path / "no-bash")}
+    )
+    miss_lines, miss_ok = ohmygame_env.format_doctor_report(
+        {"enabled": True, "cli_path": str(tmp_path / "no-omg")},
+        probe=missing_probe,
+    )
+    assert miss_ok is False
+    joined_miss = "\n".join(miss_lines)
+    assert "[FAIL]" in joined_miss
+    assert "https://www.ohmygame.ai/docs" in joined_miss
+    assert "curl " not in joined_miss.lower()
+
+    # 3. Healthy full probe
+    fake_godot = tmp_path / "godot4"
+    fake_godot.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bash = tmp_path / "bash.exe"
+    fake_bash.write_text("", encoding="utf-8")
+    omg_cfg = {
+        "enabled": True,
+        "cli_path": "/usr/local/bin/omg",
+        "shell_path": str(fake_bash),
+        "lan_address": "hermes-lan.local",
+        "browser_port": 4321,
+        "default_classification": "designed",
+        "providers": {
+            "google-gemini": {
+                "enabled": True,
+                "kind": "provider",
+                "capabilities": ["language", "image"],
+                "enabled_models": ["gemini-nano-banana-2.1"],
+            },
+            "openrouter": {
+                "enabled": True,
+                "kind": "gateway",
+                "capabilities": ["language", "image", "video"],
+                "enabled_models": ["openai/gpt-image-1"],
+            },
+        },
+        "defaults": {
+            "language": {"provider": "", "model": ""},
+            "image": {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"},
+            "video": {"provider": "", "model": ""},
+            "3d": {"provider": "", "model": ""},
+            "audio": {"provider": "", "model": ""},
+        },
+        "plugins": ["godot"],
+        "plugin_programs": {"godot": str(fake_godot)},
+    }
+    healthy_probe = {
+        "cli_found": True,
+        "cli_path": "/usr/local/bin/omg",
+        "cli_version": "0.5.0",
+        "shell_found": True,
+        "shell_path": str(fake_bash),
+        "engine_running": True,
+        "engine_port": 4321,
+        "devices": [{"name": "win10-desktop"}],
+        "providers": [
+            {"id": "google-gemini", "configured": True, "enabled": True},
+            {"id": "openrouter", "configured": True, "enabled": True},
+        ],
+        "models": {
+            "image": [{"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}],
+            "video": [],
+            "3d": [],
+            "audio": [],
+        },
+        "plugins": [{"name": "godot", "enabled": True}],
+        "account": {"signed_in": False},
+    }
+    h_lines, h_ok = ohmygame_env.format_doctor_report(omg_cfg, probe=healthy_probe)
+    assert h_ok is True
+    joined_h = "\n".join(h_lines)
+    assert "[FAIL]" not in joined_h
+    assert "pick in chat" in joined_h.lower()
+    assert "gemini-nano-banana-2.1" in joined_h
+    assert "godot" in joined_h
+    assert "hermes-lan.local:4321" in joined_h
+    assert "openrouter" in joined_h
+
+    # 4. Missing shell, 0 devices, unconfigured provider, missing image default, missing plugin -> WARN (still ok=True)
+    warn_cfg = dict(omg_cfg)
+    warn_cfg["defaults"] = {
+        "language": {"provider": "", "model": ""},
+        "image": {"provider": "", "model": ""},
+        "video": {"provider": "", "model": ""},
+        "3d": {"provider": "", "model": ""},
+        "audio": {"provider": "", "model": ""},
+    }
+    warn_probe = dict(healthy_probe)
+    warn_probe["shell_found"] = False
+    warn_probe["shell_path"] = None
+    warn_probe["devices"] = []
+    warn_probe["providers"] = [{"id": "google-gemini", "configured": False, "enabled": True}]
+    warn_probe["plugins"] = []
+    w_lines, w_ok = ohmygame_env.format_doctor_report(warn_cfg, probe=warn_probe)
+    assert w_ok is True
+    joined_w = "\n".join(w_lines)
+    assert "git bash" in joined_w.lower()
+    assert "omg device pair" in joined_w
+    assert "omg provider key google-gemini" in joined_w
+    assert "omg plugin add godot" in joined_w
+
+
+# ---------------------------------------------------------------------------
+# 3. Interactive run_setup wizard with Option A masked key + gateway + shell
+# ---------------------------------------------------------------------------
+
+
+def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
+    fake_hermes_env, monkeypatch, tmp_path
+):
+    import _hermes
+    import cli
+    import ohmygame_env
+
+    fake_omg = tmp_path / "omg"
+    fake_omg.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_bash = tmp_path / "bash.exe"
+    fake_bash.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(_hermes, "explicit_cli_profile", lambda: "hexlords")
+    monkeypatch.setattr(_hermes, "current_profile", lambda: "hexlords")
+    monkeypatch.setattr(_hermes, "list_profiles", lambda: ["default", "mafiaonline_factory", "hexlords"])
+    profile_configs = {
+        "default": {},
+        "mafiaonline_factory": {},
+        "hexlords": {
+            "calling_mom": {"mom": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}
+        },
+    }
+    saved: list[str] = []
+    monkeypatch.setattr(_hermes, "load_profile_config", lambda p=None: dict(profile_configs[p or "hexlords"]))
+    monkeypatch.setattr(
+        _hermes,
+        "save_profile_config",
+        lambda cfg, profile=None: (
+            profile_configs.__setitem__(profile or "hexlords", dict(cfg)),
+            saved.append(profile or "hexlords"),
+        ),
+    )
+    monkeypatch.setattr(
+        _hermes,
+        "list_providers",
+        lambda cfg=None: [{"slug": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-5"]}],
+    )
+    monkeypatch.setattr(_hermes, "has_menu", lambda: False)
+    monkeypatch.setattr(_hermes, "plugin_installed", lambda slug, profile=None: slug in {"superpowers", "calling-mom"})
+
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda omg_cfg: {
+            "cli_found": True,
+            "cli_path": str(fake_omg),
+            "cli_version": "0.5.0",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "engine_running": True,
+            "engine_port": 4321,
+            "devices": [],
+            "providers": [
+                {"id": "google-gemini", "name": "Google Gemini", "kind": "provider", "configured": False, "enabled": True, "capabilities": ["language", "image"], "models": ["gemini-nano-banana-2.1", "gemini-2.5-pro"]},
+                {"id": "openrouter", "name": "OpenRouter", "kind": "gateway", "configured": False, "enabled": False, "capabilities": ["language", "image", "video"], "models": ["openai/gpt-image-1"]},
+            ],
+            "models": {
+                "image": [{"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}],
+                "video": [],
+                "3d": [],
+                "audio": [],
+            },
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+
+    forwarded_keys: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        ohmygame_env,
+        "set_provider_key",
+        lambda cli_path, prov, key: (forwarded_keys.append((prov, key)) or {"ok": True}),
+    )
+    secret_iter = iter(["sk-gemini-secret-999", "sk-openrouter-secret-888"])
+    monkeypatch.setattr(getpass, "getpass", lambda _prompt="": next(secret_iter))
+
+    # Prompt sequence:
+    # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
+    # Stage 2 opt-in: "y"
+    # 2A: cli_path (""), shell_path (""), default_classification ("designed")
+    # 2B: lan_address ("hermes-lan.local"), browser_port ("4321")
+    # 2C Provider google-gemini: enable ("y"), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro"), configure key now ("y")
+    # 2C Gateway openrouter: enable ("y"), enabled_models ("openai/gpt-image-1"), configure key now ("y")
+    # 2C Extra custom provider?: "n"
+    # 2D Defaults: image ("google-gemini/gemini-nano-banana-2.1"), video (""), 3d (""), audio (""), language ("") [pick in chat]
+    # 2E Plugins: plugins ("godot"), program for godot ("")
+    answers = iter([
+        "1", "1", "", "", "", "",
+        "y",
+        "", "", "designed",
+        "hermes-lan.local", "4321",
+        "y", "gemini-nano-banana-2.1,gemini-2.5-pro", "y",
+        "y", "openai/gpt-image-1", "y",
+        "n",
+        "google-gemini/gemini-nano-banana-2.1", "", "", "", "",
+        "godot", "",
+    ])
+    spoken: list[str] = []
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args(["setup"])
+    rc = cli.run_setup(args, ask=lambda _p="": next(answers), say=spoken.append, interactive=True)
+    assert rc == 0
+
+    # Profile isolation
+    assert saved == ["hexlords"]
+    assert "superpowers" not in profile_configs["default"]
+    assert "superpowers" not in profile_configs["mafiaonline_factory"]
+
+    # Secrets forwarded via Option A to omg provider key, NEVER written to config.yaml or stdout
+    assert forwarded_keys == [
+        ("google-gemini", "sk-gemini-secret-999"),
+        ("openrouter", "sk-openrouter-secret-888"),
+    ]
+    raw_saved = json.dumps(profile_configs["hexlords"])
+    assert "sk-gemini-secret-999" not in raw_saved
+    assert "sk-openrouter-secret-888" not in raw_saved
+    assert "sk-gemini-secret-999" not in "\n".join(spoken)
+    assert "sk-openrouter-secret-888" not in "\n".join(spoken)
+
+    omg = profile_configs["hexlords"]["superpowers"]["ohmygame"]
+    assert omg["enabled"] is True
+    assert omg["default_classification"] == "designed"
+    assert omg["lan_address"] == "hermes-lan.local"
+    assert omg["browser_port"] == 4321
+    assert omg["providers"]["google-gemini"]["enabled"] is True
+    assert omg["providers"]["google-gemini"]["enabled_models"] == ["gemini-nano-banana-2.1", "gemini-2.5-pro"]
+    assert omg["providers"]["openrouter"]["kind"] == "gateway"
+    assert omg["providers"]["openrouter"]["enabled"] is True
+    assert omg["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}
+    assert omg["defaults"]["language"] == {"provider": "", "model": ""}
+    assert omg["plugins"] == ["godot"]
+
+
+# ---------------------------------------------------------------------------
+# 4. Non-interactive CLI flags, status, and doctor
+# ---------------------------------------------------------------------------
+
+
+def test_cli_setup_ohmygame_flags_and_status_and_doctor(fake_hermes_env, monkeypatch, capsys, tmp_path):
+    import cli
+    import ohmygame_env
+
+    fake_bash = tmp_path / "bash.exe"
+    fake_bash.write_text("", encoding="utf-8")
+    fake_godot = tmp_path / "godot4"
+    fake_godot.write_text("", encoding="utf-8")
+
+    parser = argparse.ArgumentParser()
+    cli.setup_parser(parser)
+    args = parser.parse_args([
+        "setup",
+        "--ohmygame", "on",
+        "--ohmygame-cli-path", "/usr/local/bin/omg",
+        "--ohmygame-shell-path", str(fake_bash),
+        "--ohmygame-lan-address", "hermes-lan.local",
+        "--ohmygame-port", "4321",
+        "--ohmygame-default-classification", "designed",
+        "--ohmygame-provider", "google-gemini:on:gemini-nano-banana-2.1,gemini-2.5-pro",
+        "--ohmygame-provider", "openrouter:on:gateway:openai/gpt-image-1",
+        "--ohmygame-language-model", "chat",
+        "--ohmygame-image-model", "google-gemini/gemini-nano-banana-2.1",
+        "--ohmygame-video-model", "none",
+        "--ohmygame-3d-model", "none",
+        "--ohmygame-audio-model", "none",
+        "--ohmygame-plugins", "godot,blender",
+        "--ohmygame-plugin-program", f"godot={fake_godot}",
+        "--non-interactive",
+    ])
+    assert cli.handle_cli(args) == 0
+
+    omg = fake_hermes_env.config["superpowers"]["ohmygame"]
+    assert omg["enabled"] is True
+    assert omg["lan_address"] == "hermes-lan.local"
+    assert omg["browser_port"] == 4321
+    assert omg["default_classification"] == "designed"
+    assert omg["providers"]["google-gemini"]["enabled"] is True
+    assert omg["providers"]["openrouter"]["kind"] == "gateway"
+    assert omg["defaults"]["language"] == {"provider": "", "model": ""}
+    assert omg["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}
+    assert omg["plugins"] == ["godot", "blender"]
+    assert omg["plugin_programs"] == {"godot": str(fake_godot)}
+
+    # Disabling preserves sub-settings
+    off_args = parser.parse_args(["setup", "--ohmygame", "off", "--non-interactive"])
+    assert cli.handle_cli(off_args) == 0
+    assert fake_hermes_env.config["superpowers"]["ohmygame"]["enabled"] is False
+    assert fake_hermes_env.config["superpowers"]["ohmygame"]["plugins"] == ["godot", "blender"]
+
+    # Re-enable and check status + doctor
+    fake_hermes_env.config["superpowers"]["ohmygame"]["enabled"] = True
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": True,
+            "cli_path": "/usr/local/bin/omg",
+            "cli_version": "0.5.0",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "engine_running": True,
+            "engine_port": 4321,
+            "devices": [{"name": "desktop"}],
+            "providers": [
+                {"id": "google-gemini", "configured": True, "enabled": True},
+                {"id": "openrouter", "configured": True, "enabled": True},
+            ],
+            "models": {"image": [{"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}], "video": [], "3d": [], "audio": []},
+            "plugins": [{"name": "godot", "enabled": True}, {"name": "blender", "enabled": True}],
+            "account": {"signed_in": False},
+        },
+    )
+    assert cli.handle_cli(parser.parse_args(["status"])) == 0
+    st_out = capsys.readouterr().out
+    assert "OhMyGame stage" in st_out
+    assert "enabled" in st_out.lower()
+    assert "gemini-nano-banana-2.1" in st_out
+
+    assert cli.handle_cli(parser.parse_args(["doctor"])) == 0
+    doc_out = capsys.readouterr().out
+    assert "OhMyGame" in doc_out
+    assert "godot" in doc_out
+    assert "hermes-lan.local:4321" in doc_out
+    assert "pick in chat" in doc_out.lower()
+
+    # Missing omg when enabled causes doctor exit code 1
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": False,
+            "cli_path": None,
+            "cli_version": "",
+            "shell_found": False,
+            "shell_path": None,
+            "engine_running": False,
+            "engine_port": 0,
+            "devices": [],
+            "providers": [],
+            "models": {"image": [], "video": [], "3d": [], "audio": []},
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+    assert cli.handle_cli(parser.parse_args(["doctor"])) == 1
+    bad_doc_out = capsys.readouterr().out
+    assert "[FAIL]" in bad_doc_out
+    assert "https://www.ohmygame.ai/docs" in bad_doc_out

@@ -319,7 +319,8 @@ def test_cli_setup_interactive_wizard_picks_mom_takeover_and_thresholds(fake_her
     # 4. mom_failures_after_advice_before_human: "4"
     # 5. deepseek_offpeak_only: "y"
     # 6. calling_mom_verify_gate: "on"
-    answers = iter(["2", "1", "3", "4", "y", "on"])
+    # 7. enable OhMyGame stage: "" (default No)
+    answers = iter(["2", "1", "3", "4", "y", "on", ""])
     spoken: list[str] = []
 
     parser = argparse.ArgumentParser()
@@ -422,7 +423,8 @@ def test_cli_setup_without_p_selects_single_profile_and_never_touches_others(fak
     # 1. Mom provider: "2" (anthropic)
     # 2. Mom model: "1" (claude-sonnet-5)
     # 3-6. Optional threshold, off-peak & calling-mom verify settings (press Enter to keep defaults)
-    answers = iter(["2", "2", "1", "", "", "", ""])
+    # 7. Enable OhMyGame stage: "" (default No)
+    answers = iter(["2", "2", "1", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     # Multi-profile --profiles flag must no longer exist
@@ -468,7 +470,7 @@ def test_cli_setup_with_explicit_p_skips_profile_selector(fake_hermes_env, monke
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # Starts directly at Mom provider (no profile selector prompt!)
-    answers = iter(["1", "1", "", "", "", ""])
+    answers = iter(["1", "1", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -533,7 +535,7 @@ def test_cli_setup_recommends_creating_missing_reviewer_profile_without_mutating
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
     # No extra prompt for creating reviewer — just recommendations!
-    answers = iter(["1", "1", "", "", "", ""])
+    answers = iter(["1", "1", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -588,7 +590,7 @@ def test_cli_setup_recommends_fixing_existing_reviewer_plugins(fake_hermes_env, 
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "", "", "", ""])
+    answers = iter(["1", "1", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -633,7 +635,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     monkeypatch.setattr(_hermes, "list_providers", lambda cfg=None: providers)
     monkeypatch.setattr(_hermes, "has_menu", lambda: False)
 
-    answers = iter(["1", "1", "", "", "", ""])
+    answers = iter(["1", "1", "", "", "", "", ""])
     parser = argparse.ArgumentParser()
     cli.setup_parser(parser)
     args = parser.parse_args(["setup"])
@@ -648,7 +650,7 @@ def test_cli_setup_warns_when_calling_mom_not_installed_or_missing_models(fake_h
     # Case B: calling-mom NOT installed on coder
     installed_by_profile["coder"] = {"superpowers"}
     spoken_b: list[str] = []
-    answers_b = iter(["1", "1", "", "", "", ""])
+    answers_b = iter(["1", "1", "", "", "", "", ""])
     rc_b = cli.run_setup(args, ask=lambda _p="": next(answers_b), say=spoken_b.append, interactive=True)
     assert rc_b == 0
     out_b = "\n".join(spoken_b)

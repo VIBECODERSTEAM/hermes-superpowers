@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import sys
 from pathlib import Path
 from typing import Any, Callable
 
 try:
-    from . import _hermes, activity, bootstrap, config
+    from . import _hermes, activity, bootstrap, config, ohmygame_env
 except ImportError:
     import _hermes
     import activity
     import bootstrap
     import config
+    import ohmygame_env
 
 _SUPERPOWERS_REPO = "https://github.com/VIBECODERSTEAM/hermes-superpowers"
 _CALLING_MOM_REPO = "https://github.com/SlyBase/calling-mom"
@@ -65,6 +67,40 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
         "--non-interactive",
         action="store_true",
         help="Apply flags without interactive prompts",
+    )
+    sp_setup.add_argument(
+        "--ohmygame",
+        choices=["on", "off", "true", "false"],
+        default=None,
+        help="Enable or disable the optional ohmygame-design stage for this profile",
+    )
+    sp_setup.add_argument("--ohmygame-cli-path", default=None, help="Explicit path to the `omg` binary (blank = auto-detect)")
+    sp_setup.add_argument("--ohmygame-shell-path", default=None, help="Explicit POSIX shell / Git Bash path for OhMyGame's built-in agent")
+    sp_setup.add_argument("--ohmygame-lan-address", default=None, help="Trusted-LAN IP/host for OhMyGame browser pairing (OMG_LAN_ADDRESS)")
+    sp_setup.add_argument("--ohmygame-port", type=int, default=None, help="OhMyGame HTTP browser port (0 = auto-detected)")
+    sp_setup.add_argument(
+        "--ohmygame-default-classification",
+        choices=["ask", "designed", "non-designed"],
+        default=None,
+        help="Default brainstorming routing classification for this profile (ask | designed | non-designed)",
+    )
+    sp_setup.add_argument(
+        "--ohmygame-provider",
+        action="append",
+        default=None,
+        help="Repeatable provider/gateway spec: ID:on|off[:gateway|provider][:m1,m2]",
+    )
+    sp_setup.add_argument("--ohmygame-language-model", default=None, help="Default language model PROVIDER/MODEL, or 'chat'/'none' to pick in chat")
+    sp_setup.add_argument("--ohmygame-image-model", default=None, help="Default image model PROVIDER/MODEL, or 'none'")
+    sp_setup.add_argument("--ohmygame-video-model", default=None, help="Default video model PROVIDER/MODEL, or 'none'")
+    sp_setup.add_argument("--ohmygame-3d-model", dest="ohmygame_3d_model", default=None, help="Default 3D model PROVIDER/MODEL, or 'none'")
+    sp_setup.add_argument("--ohmygame-audio-model", default=None, help="Default audio model PROVIDER/MODEL, or 'none'")
+    sp_setup.add_argument("--ohmygame-plugins", default=None, help="Comma-separated OhMyGame engine/tool plugins (e.g. godot,blender), or 'none'")
+    sp_setup.add_argument(
+        "--ohmygame-plugin-program",
+        action="append",
+        default=None,
+        help="Repeatable binary path override: PLUGIN=PATH",
     )
 
     sp_log = sub.add_parser(
@@ -125,6 +161,8 @@ def _cmd_status() -> int:
     )
     cm_v_on, cm_v_src = config.resolve_calling_mom_verify_gate(raw)
     print(f"  Calling Mom verify : {'on' if cm_v_on else 'off'} ({cm_v_src})")
+    for line in ohmygame_env.format_status_lines(sp.get("ohmygame") or {}):
+        print(line)
     skills_dir = _skills_root()
     if (skills_dir / "using-superpowers" / "SKILL.md").is_file():
         bs = bootstrap.build_role_bootstraps(str(skills_dir))
@@ -166,6 +204,13 @@ def _cmd_doctor() -> int:
         print("[OK]   Reviewer profile (no Mom takeover route required)")
     else:
         print("[WARN] Mom model/provider not configured — run `hermes superpowers setup` or `hermes calling-mom setup`")
+
+    sp = config.load_superpowers_config(raw)
+    omg_lines, omg_ok = ohmygame_env.format_doctor_report(sp.get("ohmygame") or {})
+    for line in omg_lines:
+        print(line)
+    if not omg_ok:
+        ok = False
 
     return 0 if ok else 1
 
@@ -391,8 +436,306 @@ def _has_explicit_flags(args: Any) -> bool:
         "mom_fails_before_human",
         "deepseek_offpeak_only",
         "calling_mom_verify_gate",
+        "ohmygame",
+        "ohmygame_cli_path",
+        "ohmygame_shell_path",
+        "ohmygame_lan_address",
+        "ohmygame_port",
+        "ohmygame_default_classification",
+        "ohmygame_provider",
+        "ohmygame_language_model",
+        "ohmygame_image_model",
+        "ohmygame_video_model",
+        "ohmygame_3d_model",
+        "ohmygame_audio_model",
+        "ohmygame_plugins",
+        "ohmygame_plugin_program",
     )
     return any(getattr(args, a, None) is not None for a in flag_attrs)
+
+
+def _parse_ohmygame_provider_spec(spec: str) -> tuple[str, dict[str, Any]]:
+    """Parse ``ID:on|off[:gateway|provider][:m1,m2]`` into ``(id, entry)``."""
+    parts = [p.strip() for p in str(spec or "").split(":")]
+    if len(parts) < 2 or not parts[0]:
+        raise ValueError(f"Expected ID:on|off[:gateway|provider][:m1,m2], got: {spec!r}")
+    pid = parts[0]
+    en_tok = parts[1].lower()
+    if en_tok not in {"on", "off", "true", "false"}:
+        raise ValueError(f"Invalid enable flag {parts[1]!r} in provider spec {spec!r} (expected on|off)")
+    enabled = en_tok in {"on", "true"}
+    kind = "gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"
+    models: list[str] = []
+    if len(parts) >= 3 and parts[2]:
+        p2 = parts[2].lower()
+        if p2 in {"gateway", "provider"}:
+            kind = p2
+            if len(parts) >= 4 and parts[3]:
+                models = [m.strip() for m in parts[3].split(",") if m.strip()]
+        else:
+            models_raw = ":".join(parts[2:])
+            models = [m.strip() for m in models_raw.split(",") if m.strip()]
+    elif len(parts) >= 4 and parts[3]:
+        models = [m.strip() for m in parts[3].split(",") if m.strip()]
+    return pid, {
+        "enabled": enabled,
+        "kind": kind,
+        "capabilities": [],
+        "enabled_models": models,
+    }
+
+
+def _parse_plugin_program_spec(spec: str) -> tuple[str, str]:
+    raw = str(spec or "").strip()
+    if "=" not in raw:
+        raise ValueError(f"Expected PLUGIN=PATH, got: {raw!r}")
+    name, path_val = raw.split("=", 1)
+    name, path_val = name.strip(), path_val.strip()
+    if not name or not path_val:
+        raise ValueError(f"Expected PLUGIN=PATH, got: {raw!r}")
+    return name, path_val
+
+
+def _parse_ohmygame_model_slot(spec: str, *, allow_chat: bool = False) -> dict[str, str]:
+    raw = str(spec or "").strip()
+    low = raw.lower()
+    if not raw or low in {"none", "unset", "-", "clear"} or (allow_chat and low in {"chat", "pick"}):
+        return {"provider": "", "model": ""}
+    prov, mod = _parse_route_spec(raw)
+    return {"provider": prov, "model": mod}
+
+
+def _prompt_ohmygame_model_slot(
+    label: str,
+    current: dict[str, str],
+    *,
+    allow_chat: bool = False,
+    ask: Callable[[str], str],
+) -> dict[str, str]:
+    cur_str = f"{current['provider']}/{current['model']}" if (current.get("provider") and current.get("model")) else (
+        "pick in chat" if allow_chat else "none"
+    )
+    hint = "PROVIDER/MODEL, 'chat' to pick in chat" if allow_chat else "PROVIDER/MODEL, 'none' to clear"
+    raw = _safe_ask(ask, f"{label} ({hint}) [{cur_str}]: ").strip()
+    if not raw:
+        return dict(current) if (current.get("provider") and current.get("model")) else {"provider": "", "model": ""}
+    return _parse_ohmygame_model_slot(raw, allow_chat=allow_chat)
+
+
+def _run_ohmygame_setup_interactive(
+    omg_cur: dict[str, Any],
+    *,
+    ask: Callable[[str], str],
+    say: Callable[[str], Any],
+) -> dict[str, Any]:
+    """Walk through OhMyGame setup stages (CLI/shell, LAN, Providers + Gateways w/ Option A keys, Defaults, Plugins)."""
+    omg = {
+        "enabled": True,
+        "cli_path": str(omg_cur.get("cli_path") or ""),
+        "shell_path": str(omg_cur.get("shell_path") or ""),
+        "lan_address": str(omg_cur.get("lan_address") or ""),
+        "browser_port": int(omg_cur.get("browser_port") or 0),
+        "default_classification": str(omg_cur.get("default_classification") or "ask"),
+        "providers": {k: dict(v) for k, v in (omg_cur.get("providers") or {}).items() if isinstance(v, dict)},
+        "defaults": {
+            cat: dict((omg_cur.get("defaults") or {}).get(cat) or {"provider": "", "model": ""})
+            for cat in config.OHMYGAME_MODEL_CATEGORIES
+        },
+        "plugins": list(omg_cur.get("plugins") or []),
+        "plugin_programs": dict(omg_cur.get("plugin_programs") or {}),
+    }
+
+    say("\n--- OhMyGame Design Stage Setup (Built-in OhMyGame Agent) ---")
+
+    # Stage 2A: CLI, shell, and default routing classification
+    omg["cli_path"] = _prompt_str(
+        "OhMyGame CLI path (`omg`; blank = auto-detect)",
+        omg["cli_path"],
+        ask,
+    )
+    detected_shell = omg["shell_path"] or ohmygame_env.find_shell_path("") or ""
+    omg["shell_path"] = _prompt_str(
+        "POSIX shell / Git Bash path for built-in agent (blank = auto-detect)",
+        detected_shell,
+        ask,
+    )
+    omg["default_classification"] = _prompt_choice(
+        "Default brainstorming routing classification",
+        omg["default_classification"],
+        config.OHMYGAME_CLASSIFICATIONS,
+        ask,
+    )
+
+    probe = ohmygame_env.probe_ohmygame_environment(omg)
+    if probe.get("cli_found"):
+        ver = f" ({probe['cli_version']})" if probe.get("cli_version") else ""
+        say(f"  [OK] Detected omg: {probe['cli_path']}{ver}")
+    else:
+        say(f"  [WARN] `omg` not found yet — install from {ohmygame_env.OHMYGAME_DOCS_URL} (continuing so config can be saved).")
+    if probe.get("shell_found"):
+        say(f"  [OK] Detected shell: {probe['shell_path']}")
+    else:
+        say("  [WARN] No Git Bash / bash shell found (needed for `omg play` and `omg gen image`).")
+
+    # Stage 2B: Browser & trusted-LAN access
+    lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()
+    omg["lan_address"] = _prompt_str(
+        "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
+        lan_default,
+        ask,
+    )
+    port_default = int(omg["browser_port"] or probe.get("engine_port") or 0)
+    omg["browser_port"] = _prompt_int(
+        "OhMyGame HTTP browser port (0 = auto-detected)",
+        port_default,
+        minimum=0,
+        ask=ask,
+    )
+    if omg["browser_port"] > 65535:
+        raise ValueError("OhMyGame browser port must be between 0 and 65535")
+    dev_count = len(probe.get("devices") or [])
+    if probe.get("cli_found") and dev_count == 0:
+        say(f"  [INFO] No paired LAN devices yet. After setup run: OMG_LAN_ADDRESS={omg['lan_address'] or '<hermes-ip>'} omg device pair --json")
+
+    # Stage 2C: Providers & Gateways (Option A masked key forwarding -> `omg provider key`)
+    say("\nProviders & Gateways (built-in OhMyGame agent uses models connected in Providers):")
+    catalog: dict[str, dict[str, Any]] = {}
+    for p in probe.get("providers") or []:
+        pid = str(p.get("id") or "").strip()
+        if pid:
+            catalog[pid] = dict(p)
+    for pid, existing in omg["providers"].items():
+        if pid not in catalog:
+            catalog[pid] = {
+                "id": pid,
+                "name": pid,
+                "kind": existing.get("kind") or ("gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"),
+                "configured": False,
+                "enabled": bool(existing.get("enabled")),
+                "capabilities": list(existing.get("capabilities") or []),
+                "models": list(existing.get("enabled_models") or []),
+            }
+    if not probe.get("cli_found"):
+        for gw in ohmygame_env.KNOWN_GATEWAYS:
+            catalog.setdefault(gw["id"], {
+                "id": gw["id"],
+                "name": gw["name"],
+                "kind": "gateway",
+                "configured": False,
+                "enabled": False,
+                "capabilities": list(gw["capabilities"]),
+                "models": [],
+            })
+
+    for pid, info in catalog.items():
+        kind = str(info.get("kind") or ("gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"))
+        existing = omg["providers"].get(pid) or {}
+        cur_enabled = bool(existing.get("enabled", info.get("enabled", False)))
+        caps = list(existing.get("capabilities") or info.get("capabilities") or [])
+        caps_str = f" [{' · '.join(caps)}]" if caps else ""
+        status_str = "connected" if info.get("configured") else "needs key"
+        enabled = _prompt_bool(f"  Enable {kind} '{pid}'{caps_str} ({status_str})?", cur_enabled, ask)
+        enabled_models = list(existing.get("enabled_models") or info.get("models") or [])
+        if enabled:
+            models_default = ",".join(enabled_models)
+            models_raw = _prompt_str(
+                f"    Enabled models for '{pid}' (comma-separated, blank = all/default)",
+                models_default,
+                ask,
+            )
+            enabled_models = [m.strip() for m in models_raw.split(",") if m.strip()]
+            if not info.get("configured"):
+                send_key = _prompt_bool(
+                    f"    Enter API key for '{pid}' now (masked, forwarded to `omg provider key`, never saved in config.yaml)?",
+                    False,
+                    ask,
+                )
+                if send_key:
+                    secret = getpass.getpass(f"    API key for {pid} (hidden): ").strip()
+                    if secret and probe.get("cli_found") and probe.get("cli_path"):
+                        kres = ohmygame_env.set_provider_key(str(probe["cli_path"]), pid, secret)
+                        if kres.get("ok"):
+                            say(f"    [OK] Key forwarded to OhMyGame credential store for '{pid}'.")
+                        else:
+                            say(f"    [WARN] Failed to save key for '{pid}': {kres.get('error')}")
+                    elif secret:
+                        say(f"    [INFO] `omg` binary unavailable; run later: omg provider key {pid} \"<API_KEY>\"")
+                    secret = ""
+        entry: dict[str, Any] = {
+            "enabled": enabled,
+            "kind": kind,
+            "capabilities": caps,
+            "enabled_models": enabled_models if enabled else [],
+        }
+        if existing.get("base_url"):
+            entry["base_url"] = existing["base_url"]
+        if existing.get("api_key_env"):
+            entry["api_key_env"] = existing["api_key_env"]
+        omg["providers"][pid] = entry
+
+    while _prompt_bool("  Add another provider or gateway manually?", False, ask):
+        new_id = _safe_ask(ask, "    Provider/gateway ID (e.g. openrouter, deepseek, custom-llm): ").strip()
+        if not new_id:
+            break
+        default_kind = "gateway" if new_id in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"
+        new_kind = _prompt_choice("    Type", default_kind, config.OHMYGAME_PROVIDER_KINDS, ask)
+        caps_raw = _prompt_str("    Capabilities (comma-separated: language,image,video,3d,audio)", "language", ask)
+        new_caps = [c.strip().lower() for c in caps_raw.split(",") if c.strip()]
+        models_raw = _prompt_str("    Enabled models (comma-separated)", "", ask)
+        new_models = [m.strip() for m in models_raw.split(",") if m.strip()]
+        base_url = _prompt_str("    Optional custom base URL (blank = built-in endpoint)", "", ask)
+        entry = {
+            "enabled": True,
+            "kind": new_kind,
+            "capabilities": new_caps,
+            "enabled_models": new_models,
+        }
+        if base_url:
+            entry["base_url"] = base_url
+        omg["providers"][new_id] = entry
+        if _prompt_bool(f"    Enter API key for '{new_id}' now (masked, forwarded to `omg provider key`)?", False, ask):
+            secret = getpass.getpass(f"    API key for {new_id} (hidden): ").strip()
+            if secret and probe.get("cli_found") and probe.get("cli_path"):
+                kres = ohmygame_env.set_provider_key(str(probe["cli_path"]), new_id, secret)
+                if kres.get("ok"):
+                    say(f"    [OK] Key forwarded to OhMyGame credential store for '{new_id}'.")
+                else:
+                    say(f"    [WARN] Failed to save key for '{new_id}': {kres.get('error')}")
+            elif secret:
+                say(f"    [INFO] `omg` binary unavailable; run later: omg provider key {new_id} \"<API_KEY>\"")
+            secret = ""
+
+    # Stage 2D: Default models (from enabled providers; language optional / pick in chat)
+    say("\nDefault OhMyGame models (image recommended/required; language defaults to pick in chat session):")
+    omg["defaults"]["image"] = _prompt_ohmygame_model_slot("  Default Image model", omg["defaults"]["image"], ask=ask)
+    omg["defaults"]["video"] = _prompt_ohmygame_model_slot("  Default Video model (optional)", omg["defaults"]["video"], ask=ask)
+    omg["defaults"]["3d"] = _prompt_ohmygame_model_slot("  Default 3D model (optional)", omg["defaults"]["3d"], ask=ask)
+    omg["defaults"]["audio"] = _prompt_ohmygame_model_slot("  Default Audio model (optional)", omg["defaults"]["audio"], ask=ask)
+    omg["defaults"]["language"] = _prompt_ohmygame_model_slot(
+        "  Default Language model (optional; press Enter to pick in chat)",
+        omg["defaults"]["language"],
+        allow_chat=True,
+        ask=ask,
+    )
+
+    # Stage 2E: Engine/tool plugins (optional)
+    say("\nEngine / Tool plugins (optional, e.g. godot, unity, unreal, cocos, blender, aseprite, tiled):")
+    plugins_default = ",".join(omg["plugins"])
+    plugins_raw = _safe_ask(ask, f"  Desired plugins (comma-separated, 'none' to clear) [{plugins_default}]: ").strip()
+    if plugins_raw:
+        if plugins_raw.lower() in {"none", "-"}:
+            omg["plugins"] = []
+        else:
+            omg["plugins"] = [p.strip() for p in plugins_raw.split(",") if p.strip()]
+    new_programs: dict[str, str] = {}
+    for pname in omg["plugins"]:
+        cur_prog = str(omg["plugin_programs"].get(pname) or "")
+        prog_val = _prompt_str(f"  Binary path override for '{pname}' (blank = auto-detect)", cur_prog, ask)
+        if prog_val:
+            new_programs[pname] = prog_val
+    omg["plugin_programs"] = new_programs
+
+    return omg
 
 
 def _pick_single_profile_interactive(
@@ -613,6 +956,13 @@ def _print_setup_recommendations(
         for item in notes:
             say(f"  {item}\n")
 
+    omg_cfg = config.load_superpowers_config(prof_raw).get("ohmygame") or {}
+    if omg_cfg.get("enabled"):
+        doc_lines, _ = ohmygame_env.format_doctor_report(omg_cfg)
+        say("\nOhMyGame Health Check:")
+        for line in doc_lines:
+            say(f"  {line}")
+
 
 def run_setup(
     args: Any | None = None,
@@ -702,6 +1052,19 @@ def run_setup(
                 ask=ask,
             )
 
+            omg_cur = dict(sp_cur.get("ohmygame") or {})
+            enable_omg = _prompt_bool(
+                "Enable OhMyGame graphical design stage (ohmygame-design)?",
+                bool(omg_cur.get("enabled", False)),
+                ask,
+            )
+            if enable_omg:
+                sp_updates["ohmygame"] = _run_ohmygame_setup_interactive(omg_cur, ask=ask, say=say)
+            else:
+                omg_disabled = dict(omg_cur)
+                omg_disabled["enabled"] = False
+                sp_updates["ohmygame"] = omg_disabled
+
         elif args is not None and _has_explicit_flags(args):
             if args.mom is not None:
                 if args.mom.strip().lower() in {"inherit", "none", ""}:
@@ -724,6 +1087,87 @@ def run_setup(
                 sp_updates["calling_mom_verify_gate"] = (
                     "on" if raw_v in {"on", "true"} else ("off" if raw_v in {"off", "false"} else "auto")
                 )
+
+            omg_flag_attrs = (
+                "ohmygame",
+                "ohmygame_cli_path",
+                "ohmygame_shell_path",
+                "ohmygame_lan_address",
+                "ohmygame_port",
+                "ohmygame_default_classification",
+                "ohmygame_provider",
+                "ohmygame_language_model",
+                "ohmygame_image_model",
+                "ohmygame_video_model",
+                "ohmygame_3d_model",
+                "ohmygame_audio_model",
+                "ohmygame_plugins",
+                "ohmygame_plugin_program",
+            )
+            if any(getattr(args, a, None) is not None for a in omg_flag_attrs):
+                omg_cur = dict(sp_cur.get("ohmygame") or {})
+                omg_next: dict[str, Any] = {
+                    "enabled": bool(omg_cur.get("enabled", False)),
+                    "cli_path": str(omg_cur.get("cli_path") or ""),
+                    "shell_path": str(omg_cur.get("shell_path") or ""),
+                    "lan_address": str(omg_cur.get("lan_address") or ""),
+                    "browser_port": int(omg_cur.get("browser_port") or 0),
+                    "default_classification": str(omg_cur.get("default_classification") or "ask"),
+                    "providers": {k: dict(v) for k, v in (omg_cur.get("providers") or {}).items() if isinstance(v, dict)},
+                    "defaults": {
+                        cat: dict((omg_cur.get("defaults") or {}).get(cat) or {"provider": "", "model": ""})
+                        for cat in config.OHMYGAME_MODEL_CATEGORIES
+                    },
+                    "plugins": list(omg_cur.get("plugins") or []),
+                    "plugin_programs": dict(omg_cur.get("plugin_programs") or {}),
+                }
+                if getattr(args, "ohmygame", None) is not None:
+                    omg_next["enabled"] = str(args.ohmygame).strip().lower() in {"on", "true"}
+                if getattr(args, "ohmygame_cli_path", None) is not None:
+                    omg_next["cli_path"] = str(args.ohmygame_cli_path).strip()
+                if getattr(args, "ohmygame_shell_path", None) is not None:
+                    omg_next["shell_path"] = str(args.ohmygame_shell_path).strip()
+                if getattr(args, "ohmygame_lan_address", None) is not None:
+                    omg_next["lan_address"] = str(args.ohmygame_lan_address).strip()
+                if getattr(args, "ohmygame_port", None) is not None:
+                    pv = int(args.ohmygame_port)
+                    if pv < 0 or pv > 65535:
+                        raise ValueError("--ohmygame-port must be between 0 and 65535")
+                    omg_next["browser_port"] = pv
+                if getattr(args, "ohmygame_default_classification", None) is not None:
+                    omg_next["default_classification"] = str(args.ohmygame_default_classification).strip().lower()
+                for spec in (getattr(args, "ohmygame_provider", None) or []):
+                    pid, entry = _parse_ohmygame_provider_spec(spec)
+                    prev = omg_next["providers"].get(pid) or {}
+                    if prev.get("capabilities") and not entry.get("capabilities"):
+                        entry["capabilities"] = list(prev["capabilities"])
+                    if prev.get("base_url"):
+                        entry["base_url"] = prev["base_url"]
+                    if prev.get("api_key_env"):
+                        entry["api_key_env"] = prev["api_key_env"]
+                    omg_next["providers"][pid] = entry
+                model_flag_map = (
+                    ("ohmygame_language_model", "language", True),
+                    ("ohmygame_image_model", "image", False),
+                    ("ohmygame_video_model", "video", False),
+                    ("ohmygame_3d_model", "3d", False),
+                    ("ohmygame_audio_model", "audio", False),
+                )
+                for attr, cat, allow_chat in model_flag_map:
+                    val = getattr(args, attr, None)
+                    if val is not None:
+                        omg_next["defaults"][cat] = _parse_ohmygame_model_slot(val, allow_chat=allow_chat)
+                if getattr(args, "ohmygame_plugins", None) is not None:
+                    raw_pl = str(args.ohmygame_plugins).strip()
+                    omg_next["plugins"] = (
+                        []
+                        if raw_pl.lower() in {"", "none", "-"}
+                        else [p.strip() for p in raw_pl.split(",") if p.strip()]
+                    )
+                for pspec in (getattr(args, "ohmygame_plugin_program", None) or []):
+                    pname, ppath = _parse_plugin_program_spec(pspec)
+                    omg_next["plugin_programs"][pname] = ppath
+                sp_updates["ohmygame"] = omg_next
 
     except SetupCancelled:
         say("\nSetup cancelled; no changes written.")
