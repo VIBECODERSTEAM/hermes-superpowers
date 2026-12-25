@@ -408,7 +408,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
     # Stage 2 opt-in: "y"
     # 2A (both omg & bash auto-detected — no path prompts!): write shellPath to settings.json ("n"), default_classification ("designed")
-    # 2B: lan_address ("hermes-lan.local"), browser_port ("4321")
+    # 2B: lan_address ("hermes-lan.local"), browser_port ("4321"), pair now ("n")
     # 2C Provider google-gemini: enable ("y"), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro"), configure key now ("y")
     # 2C Gateway openrouter: enable ("y"), enabled_models ("openai/gpt-image-1"), configure key now ("y")
     # 2C Extra custom provider?: "n"
@@ -418,7 +418,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
         "1", "1", "", "", "", "",
         "y",
         "n", "designed",
-        "hermes-lan.local", "4321",
+        "hermes-lan.local", "4321", "n",
         "y", "gemini-nano-banana-2.1,gemini-2.5-pro", "y",
         "y", "openai/gpt-image-1", "y",
         "n",
@@ -762,13 +762,13 @@ def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
 
     spoken: list[str] = []
     # 2A: check omg again ("1"), install bash ("y"), write shellPath ("y"), default_classification ("ask")
-    # 2B: lan (""), port ("0")
+    # 2B: lan (""), port ("0"), pair now ("n")
     # 2C: add manual provider ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "1", "y", "y", "ask",
-        "", "0",
+        "", "0", "n",
         "n",
         "", "", "", "", "",
         "",
@@ -848,4 +848,79 @@ def test_probe_parses_real_omg_beta_result_data_envelope(tmp_path, monkeypatch):
     assert len(probe["devices"]) == 1
     assert probe["providers"][0]["id"] == "deepseek"
     assert probe["plugins"][0]["name"] == "godot"
+
+
+def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persist_pair_code(
+    fake_hermes_env, monkeypatch, tmp_path
+):
+    import cli
+    import ohmygame_env
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": True,
+            "cli_path": "/usr/local/bin/omg",
+            "cli_version": "0.0.0-beta.6.3",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "shell_path_setting": str(fake_bash),
+            "shell_path_setting_source": str(tmp_path / ".pi" / "agent" / "settings.json"),
+            "shell_path_setting_valid": True,
+            "engine_running": True,
+            "engine_port": 0,
+            "devices": [],
+            "providers": [],
+            "models": {"image": [], "video": [], "3d": [], "audio": []},
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+    pair_calls: list[str] = []
+    monkeypatch.setattr(
+        ohmygame_env,
+        "pair_lan_device",
+        lambda _bin, lan_address="": (
+            pair_calls.append(lan_address)
+            or {
+                "ok": True,
+                "url": "http://hermes-lan.local:4567/pair#SECRET-ONE-TIME-CODE",
+                "port": 4567,
+                "text": "Open link",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        ohmygame_env,
+        "list_lan_devices",
+        lambda _bin, lan_address="": [{"name": "win10-browser"}],
+    )
+
+    spoken: list[str] = []
+    # 2A: default_classification ("designed")  [omg, bash, shellPath already OK]
+    # 2B: lan ("hermes-lan.local"), port ("0"), pair now ("y"), press Enter after opening ("")
+    # 2C: add manual ("n")
+    # 2D: image/video/3d/audio/language ("")
+    # 2E: plugins ("")
+    answers = iter([
+        "designed",
+        "hermes-lan.local", "0", "y", "",
+        "n",
+        "", "", "", "", "",
+        "",
+    ])
+    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": next(answers), say=spoken.append)
+    assert pair_calls == ["hermes-lan.local"]
+    assert res["browser_port"] == 4567
+    assert "SECRET-ONE-TIME-CODE" not in json.dumps(res)
+    out = "\n".join(spoken)
+    assert "http://hermes-lan.local:4567/pair#SECRET-ONE-TIME-CODE" in out
+    assert "Detected browser port: 4567" in out
+    assert "Paired LAN devices verified: 1" in out
 

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 try:
     from . import state
@@ -266,6 +267,62 @@ def set_provider_key(
         safe_err = raw_err.replace(secret, "[REDACTED]")
         return {"ok": False, "returncode": proc.returncode, "error": safe_err[:240]}
     return {"ok": True, "provider": prov}
+
+
+def pair_lan_device(
+    omg_bin: str,
+    *,
+    lan_address: str = "",
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Run ``OMG_LAN_ADDRESS=<lan> omg device pair --json`` and extract pairing URL, port, and text."""
+    res = run_omg_json(omg_bin, ["device", "pair"], timeout_s=timeout_s, lan_address=lan_address)
+    if not res.get("ok"):
+        return {"ok": False, "error": str(res.get("error") or "Failed to generate pairing link")}
+    raw = res.get("data")
+    text = ""
+    if isinstance(raw, dict) and isinstance(raw.get("result"), dict):
+        text = str(raw["result"].get("text") or "").strip()
+    data = _unwrap_omg_data(raw)
+    url = ""
+    port = 0
+    if isinstance(data, dict):
+        for key in ("url", "pairUrl", "pairingUrl", "pair_url", "pairing_url"):
+            cand = str(data.get(key) or "").strip()
+            if cand:
+                url = cand
+                break
+        if data.get("port"):
+            try:
+                port = int(data["port"])
+            except (TypeError, ValueError):
+                port = 0
+    if not url and text:
+        for tok in text.split():
+            if tok.startswith("http://") or tok.startswith("https://"):
+                url = tok.strip("()[]<>.,")
+                break
+    if url and not port:
+        try:
+            parsed = urlparse(url)
+            if parsed.port:
+                port = int(parsed.port)
+        except ValueError:
+            port = 0
+    return {"ok": True, "url": url, "port": port, "text": text}
+
+
+def list_lan_devices(
+    omg_bin: str,
+    *,
+    lan_address: str = "",
+    timeout_s: float = 8.0,
+) -> list[dict[str, Any]]:
+    """Query ``omg device list --json`` and return paired LAN device entries."""
+    dev = run_omg_json(omg_bin, ["device", "list"], timeout_s=timeout_s, lan_address=lan_address)
+    if not dev.get("ok"):
+        return []
+    return _extract_list(dev.get("data"), "devices", "items")
 
 
 def _unwrap_omg_data(data: Any) -> Any:
