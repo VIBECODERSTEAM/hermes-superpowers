@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -256,7 +257,7 @@ def test_ohmygame_partial_updates_preserve_all_metadata_and_distinguish_canvas_b
         "migration_mode": "transfer_and_adapt",
         "old_project_retired": False,
         "server_lan_ip": "192.168.1.42",
-        "browser_url": "http://192.168.1.42:4321/p/shelter-game?chat=chat-9901",
+        "browser_url": "http://hermes-lan.local:4321/p/shelter-game?chat=chat-9901",
         "browser_access_method": "lan_pair",
         "paired_devices": ["desktop-win11"],
         "browser_access_status": "verified",
@@ -314,7 +315,7 @@ def test_ohmygame_partial_updates_preserve_all_metadata_and_distinguish_canvas_b
     assert meta["migration_mode"] == "transfer_and_adapt"
     assert meta["old_project_retired"] is False
     assert meta["server_lan_ip"] == "192.168.1.42"
-    assert meta["browser_url"] == "http://192.168.1.42:4321/p/shelter-game?chat=chat-9901"
+    assert meta["browser_url"] == "http://hermes-lan.local:4321/p/shelter-game?chat=chat-9901"
     assert meta["browser_access_method"] == "lan_pair"
     assert meta["paired_devices"] == ["desktop-win11"]
     assert meta["browser_access_status"] == "verified"
@@ -397,7 +398,8 @@ def test_ohmygame_complete_and_skip_are_idempotent_with_correct_label_and_backup
     bak_md = bdir / "DESIGN_UI-20261225-120000.MD"
     bak_zip = bdir / "omg-backup-20261225-120000.zip"
     bak_md.write_text("# Old UI\n", encoding="utf-8")
-    bak_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    with zipfile.ZipFile(bak_zip, "w") as zf:
+        zf.writestr("ohmygame.json", "{}")
 
     s_a = json.loads(
         tools.handle_brainstorm_card(
@@ -827,7 +829,7 @@ def test_handoff_create_load_preserves_ohmygame_metadata_attaches_card_and_locks
                 "old_project_dir": str(old_dir),
                 "migration_mode": "transfer_and_adapt",
                 "old_project_retired": False,
-                "browser_url": "http://10.0.0.15:4321/p/handoff-omg?chat=chat-abc",
+                "browser_url": "http://hermes-lan.local:4321/p/handoff-omg?chat=chat-abc",
                 "browser_access_method": "lan_pair",
                 "paired_devices": ["my-pc"],
                 "approval_status": "awaiting_approval",
@@ -884,7 +886,7 @@ def test_handoff_create_load_preserves_ohmygame_metadata_attaches_card_and_locks
     assert loaded["old_project_dir"] == str(old_dir)
     assert loaded["migration_mode"] == "transfer_and_adapt"
     assert loaded["old_project_retired"] is False
-    assert loaded["browser_url"] == "http://10.0.0.15:4321/p/handoff-omg?chat=chat-abc"
+    assert loaded["browser_url"] == "http://hermes-lan.local:4321/p/handoff-omg?chat=chat-abc"
     assert loaded["browser_access_method"] == "lan_pair"
     assert loaded["paired_devices"] == ["my-pc"]
     assert loaded["approval_status"] == "awaiting_approval"

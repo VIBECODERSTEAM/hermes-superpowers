@@ -16,7 +16,7 @@ Announce: "I'm using superpowers:ohmygame-design to prepare and review the graph
 - Run `omg chat *`, `omg device *`, `omg provider list`, `omg plugin enable`, `omg plugin star`, and `omg plugin program` in the console (`agents: false`). Run `omg chat <cmd> --help` before first use (`omg chat *` is experimental).
 - Ask the user to run API key and OAuth commands manually in Windows `cmd` over SSH. Print exact commands for the user to copy.
 - Exit codes: `0` done · `5` running (`omg job wait <id>` or watch in browser) · `6` unknown (`omg jobs --running --json` first) · `7` preview only (show preview, ask approval, rerun with `--yes`).
-- If `omg` is absent, request approval and install (`curl -fsSL https://www.ohmygame.ai/install.sh | sh` on Linux/macOS; `irm https://www.ohmygame.ai/install.ps1 | iex` on Windows).
+- If `omg` is absent, ask the user to install OhMyGame from https://www.ohmygame.ai/docs in their host terminal, then verify with `omg --version`.
 
 ## Step 0A: Workspace init
 
