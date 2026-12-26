@@ -421,21 +421,21 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Stage 2 opt-in: "y"
     # 2A (both omg & bash auto-detected): write shellPath ("n"), default_classification ("designed")
     # 2B: lan_address ("hermes-lan.local"), pair now ("n")  [no port prompt!]
-    # 2C Provider menu: pick "1" (google-gemini) -> auth "1" -> checkbox "a", ""
-    #                   pick "2" (openrouter) -> auth "1" -> checkbox "a", ""
+    # 2C Provider menu: pick "1" (google-gemini) -> auth "1" -> API key -> checkbox "a", ""
+    #                   pick "2" (openrouter) -> auth "1" -> API key -> checkbox "a", ""
     #                   pick "0" (Done with providers -> Default Models)
     # 2D Defaults: image ("google-gemini/gemini-nano-banana-2.1"), video (""), 3d (""), audio (""), language ("")
-    # 2E Plugins: plugins ("godot"), program for godot ("")
+    # 2E Plugins: plugins ("godot")  [auto-detected, no path prompt!]
     answers = iter([
         "1", "1", "", "", "", "",
         "y",
         "n", "designed",
         "hermes-lan.local", "n",
-        "1", "1", "a", "",
-        "2", "1", "a", "",
+        "1", "1", "sk-gemini-secret-999", "a", "",
+        "2", "1", "sk-openrouter-secret-888", "a", "",
         "0",
         "google-gemini/gemini-nano-banana-2.1", "", "", "", "",
-        "godot", "",
+        "godot",
     ])
     spoken: list[str] = []
     parser = argparse.ArgumentParser()

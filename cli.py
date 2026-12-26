@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import shutil
 import sys
 from pathlib import Path
@@ -1023,8 +1022,8 @@ def _run_ohmygame_setup_interactive(
             new_caps = [c.strip().lower() for c in caps_raw.split(",") if c.strip()]
             secret = ""
             if auth_mode == "api_key":
-                if _prompt_bool(f"    Enter API key for '{new_id}' now (masked, never saved in config.yaml)?", True, ask):
-                    secret = getpass.getpass(f"    API key for {new_id} (hidden): ").strip()
+                if _prompt_bool(f"    Enter API key for '{new_id}' now (never saved in config.yaml)?", True, ask):
+                    secret = _safe_ask(ask, f"    API key for {new_id}: ").strip()
             discovered: list[str] = []
             if omg_bin_live and base_url:
                 fres = ohmygame_env.fetch_provider_models(
@@ -1113,7 +1112,7 @@ def _run_ohmygame_setup_interactive(
         if use_menu and _hermes.has_menu():
             if info.get("configured"):
                 auth_menu_labels = [
-                    "Replace API key (masked)",
+                    "Replace API key",
                     "OAuth/cloud login (`omg provider login`)",
                     "Keep existing auth (default)",
                     f"Disable '{pid}'",
@@ -1122,7 +1121,7 @@ def _run_ohmygame_setup_interactive(
                 auth_title = f"Configuring {kind} '{pid}' — auth already exists"
             else:
                 auth_menu_labels = [
-                    "Enter API key (masked)",
+                    "Enter API key",
                     "OAuth/cloud login (`omg provider login`)",
                     "Skip auth for now",
                     f"Disable '{pid}'",
@@ -1142,11 +1141,11 @@ def _run_ohmygame_setup_interactive(
             say(f"\n  Configuring {kind} '{pid}':")
             if info.get("configured"):
                 say(f"    [OK] Auth data / API key already exists for '{pid}'.")
-                say(f"    Auth: 1) Replace API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Keep existing auth (default)  4) Disable '{pid}'")
+                say(f"    Auth: 1) Replace API key  2) OAuth/cloud login (`omg provider login`)  3) Keep existing auth (default)  4) Disable '{pid}'")
                 auth_default = "3"
             else:
                 say(f"    [INFO] No auth data configured for '{pid}' yet.")
-                say(f"    Auth: 1) Enter API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Skip auth for now  4) Disable '{pid}'")
+                say(f"    Auth: 1) Enter API key  2) OAuth/cloud login (`omg provider login`)  3) Skip auth for now  4) Disable '{pid}'")
                 auth_default = "1"
             auth_choice = _safe_ask(ask, f"    Select [1/2/3/4] (default {auth_default}): ").strip() or auth_default
         if auth_choice == "4":
@@ -1155,7 +1154,7 @@ def _run_ohmygame_setup_interactive(
         else:
             refreshed_auth = False
             if auth_choice == "1":
-                secret = getpass.getpass(f"    API key for {pid} (hidden): ").strip()
+                secret = _safe_ask(ask, f"    API key for {pid}: ").strip()
                 if secret and omg_bin_live:
                     kres = ohmygame_env.set_provider_key(omg_bin_live, pid, secret)
                     if kres.get("ok"):
