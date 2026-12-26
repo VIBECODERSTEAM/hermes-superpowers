@@ -159,7 +159,8 @@ def _build_implementer_bootstrap(skills_dir: str, *, calling_mom_verify_gate: bo
         '2. **TDD:** Follow `skill_view("superpowers:test-driven-development")` (RED -> fail -> minimal GREEN -> pass) and `skill_view("superpowers:systematic-debugging")` on failures. During inner RED/GREEN edits, run the underlying test runner directly on the specific test file or case (e.g. `pytest -q <file> -k <test>`) rather than invoking heavy full-stack `verify:` harnesses on every edit.',
         verify_step,
         "4. **Calling Mom:** Follow pre-flight `HOLD`, `verify:` results, and Mom advice. Call `second_opinion` or `kanban_block(kind='needs_input')` when blocked on a design or review conflict.",
-        "5. **Runtime:** Run commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook) and stop temporary processes before exit.",
+        "5. **`[Final Review]` Audit-Only Gate:** On `[Final Review]` cards, run full verification on this worker profile; on blockers, update the card text/comment in plain words explaining why it is blocked and the proposed solution(s) (omitting any 'do nothing / leave blocked' option since that is the default) and call `kanban_block(kind='needs_input')`; approve via `kanban_complete` only on zero blockers.",
+        "6. **Runtime:** Run commands unprivileged in user space (privilege escalation commands are blocked by the runtime hook) and stop temporary processes before exit.",
         "</EXTREMELY_IMPORTANT>",
     ])
 

@@ -63,6 +63,7 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "test-driven-development" in impl_res["context"]
     assert "already in the initial prompt" in impl_res["context"].lower()
     assert "[final review]" in impl_res["context"].lower()
+    assert "proposed solution" in impl_res["context"].lower()
     assert "batching independent read-only calls in one turn before editing" in impl_res["context"].lower()
     assert "pytest -q" in impl_res["context"]
     assert "mnemosyne" not in impl_res["context"].lower()

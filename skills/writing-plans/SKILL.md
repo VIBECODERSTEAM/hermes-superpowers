@@ -54,5 +54,5 @@ Before handing off:
 ## Execution Handoff
 
 Link the saved plan and ask your human partner to confirm it and choose the execution mode:
-- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the `[planning]` milestone card `done` (with Spec & Plan links), and publishes strictly sequential `[review]` cards + `[crit] [review]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan` (pass optional `design_ui_path` alongside `spec_path` pointed at `DESIGN.MD` when `DESIGN_UI.MD` was approved), supervised by `calling-mom`.
+- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the `[planning]` milestone card `done` (with Spec & Plan links), and publishes strictly sequential `[review]` cards + `[crit]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan` (pass optional `design_ui_path` alongside `spec_path` pointed at `DESIGN.MD` when `DESIGN_UI.MD` was approved), supervised by `calling-mom`.
 - **Inline (`superpowers:executing-plans`):** Marks the `[planning]` milestone card `done` and executes sequentially in the current chat session without dispatching Kanban workers.

@@ -1907,10 +1907,10 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                 if warn:
                     warnings.append(f"Final Review: {warn}")
 
-            final_title = f"[plan:{plan_slug}] [Final Review] Whole-branch spec & quality review {crit_marker} {review_marker}"
+            final_title = f"[plan:{plan_slug}] [Final Review] Whole-branch spec & quality review {crit_marker}"
             final_lines = [
                 f"# Final Whole-Branch Review — {plan_title}",
-                f"{crit_marker} {review_marker}",
+                f"{crit_marker}",
                 "",
                 f"- **Plan:** {plan_link}",
                 f"- **Spec (Binding Authority):** {spec_link}",
@@ -1920,13 +1920,13 @@ def handle_publish_plan(args: dict[str, Any] | None, **_: Any) -> str:
                     else []
                 ),
                 f"- **Shared Worktree:** `{worktree}`",
-                f"- **Independent Reviewer Profile:** `{reviewer}`",
                 "",
-                "## Whole-Branch Verification Steps",
+                "## Whole-Branch Verification Steps (Audit-Only Gate)",
                 "1. Run the complete test suite across the shared worktree and confirm 0 failures.",
                 "2. Inspect `git log` and `git diff` across all plan commits against the Design Spec and Implementation Plan.",
-                f"3. Call `kanban_complete` with the full-suite test output and whole-branch summary; `calling-mom` will enforce `verify:` and redirect this card to the independent reviewer profile (`{reviewer}`) for final whole-branch sign-off.",
-                "4. Do NOT merge, push, open a PR, or delete the worktree — the human decides in the next card.",
+                "3. When all gates pass, call `kanban_complete` with the full-suite test output and whole-branch summary (this audit-only card stays on the worker profile and never switches to `reviewer`).",
+                "4. If blockers remain, update the card text/comment in plain words explaining why it is blocked and the proposed solution(s) (omit any 'do nothing / leave blocked' option since that is the default), then call `kanban_block(kind='needs_input')`. A blocked `[Final Review]` card stays permanently blocked as audit evidence.",
+                "5. Do NOT merge, push, open a PR, or delete the worktree — the human decides in the next card.",
             ]
             if full_test_command:
                 final_lines.extend(["", f"verify: {full_test_command}"])

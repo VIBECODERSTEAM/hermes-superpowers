@@ -227,7 +227,7 @@ def process_card_escalation(
     sp_cfg = config.load_superpowers_config(raw_cfg)
     routes = config.resolve_effective_mom_routes(raw_cfg)
 
-    if _is_protected_card(task, routes):
+    if _is_protected_card(task, routes) or _is_final_review_card(task):
         return {"action": "skipped_protected"}
     if task.status in {"review", "done", "archived"}:
         return {"action": "skipped_status", "status": task.status}
@@ -365,6 +365,10 @@ def on_task_claimed(ctx: Any, task_id: str | None = None, board: str | None = No
         return
     try:
         with _hermes.connect_board(board) as conn:
+            task = _hermes.get_task(conn, task_id)
+            if _is_final_review_card(task):
+                _enforce_single_final_review_card(ctx, conn, task)
+                return
             process_card_escalation(ctx, conn, task_id, board=board, in_hook=True)
     except Exception as exc:  # pragma: no cover - hook must fail open
         logger.warning("superpowers: on_task_claimed failed for %s: %s", task_id, exc)
@@ -505,7 +509,7 @@ def defer_deepseek_card_after_review(
         if not sp_cfg.get("deepseek_offpeak_only"):
             continue
         routes = config.resolve_effective_mom_routes(assignee_cfg)
-        if _is_protected_card(target, routes):
+        if _is_protected_card(target, routes) or _is_final_review_card(target):
             continue
 
         if getattr(target, "model_override", None):
@@ -566,34 +570,51 @@ def restore_worker_model_override_after_review(conn: Any, task_id: str) -> bool:
 
 
 def _is_final_review_card(task: Any) -> bool:
-    """Return True if task title or body contains the literal ``[Final Review]`` marker (case-insensitive)."""
+    """Return True if task title contains the literal ``[Final Review]`` marker (case-insensitive)."""
     if task is None:
         return False
-    haystack = f"{getattr(task, 'title', '') or ''}\n{getattr(task, 'body', '') or ''}".lower()
-    return "[final review]" in haystack
+    return "[final review]" in (getattr(task, "title", "") or "").lower()
 
 
-def _is_plugin_enabled_in_config(cfg: Any, slug: str) -> bool:
-    """Return True when ``plugins.enabled`` contains ``slug`` and ``plugins.disabled`` does not."""
-    if not isinstance(cfg, dict):
-        return False
-    plugins = cfg.get("plugins")
-    if not isinstance(plugins, dict):
-        return False
-    enabled = plugins.get("enabled")
-    disabled = plugins.get("disabled")
-    enabled_set = (
-        {str(x).strip().lower() for x in enabled if str(x).strip()}
-        if isinstance(enabled, (list, tuple, set))
-        else set()
+def _was_ever_blocked(events: list[Any]) -> bool:
+    """Return True if a card has any prior ``blocked`` or ``changes_requested`` event."""
+    return any(getattr(ev, "kind", None) in {"blocked", "changes_requested"} for ev in events)
+
+
+def _enforce_single_final_review_card(ctx: Any, conn: Any, task: Any) -> dict[str, str] | None:
+    """Permanently keep any previously blocked ``[Final Review]`` card in ``blocked (needs_input)``."""
+    if not _is_final_review_card(task):
+        return None
+    events = _hermes.list_events(conn, task.id)
+    if not _was_ever_blocked(events):
+        return None
+    reason = (
+        "This [Final Review] card was previously blocked and remains permanently blocked as audit evidence. "
+        "Create remediation task card(s) and a new [Final Review] card instead of reusing this card."
     )
-    disabled_set = (
-        {str(x).strip().lower() for x in disabled if str(x).strip()}
-        if isinstance(disabled, (list, tuple, set))
-        else set()
-    )
-    target = slug.strip().lower()
-    return target in enabled_set and target not in disabled_set
+    if getattr(task, "status", None) != "blocked" or getattr(task, "block_kind", None) != "needs_input":
+        _hermes.block_card(conn, task.id, kind="needs_input", reason=reason)
+    marker = "[superpowers/final-review-locked]"
+    comments = _hermes.list_comments(conn, task.id)
+    if not any(marker in str(getattr(c, "body", "") or "") for c in comments):
+        _hermes.add_comment(
+            conn,
+            task.id,
+            author="superpowers",
+            body=f"{marker} {reason}",
+            ctx=ctx,
+            prefer_public_tool=False,
+        )
+    return {"action": "block", "message": f"Blocked by Superpowers: {reason}"}
+
+
+def enforce_final_review_cards(ctx: Any, conn: Any) -> list[str]:
+    """Ensure any previously blocked ``[Final Review]`` card promoted back to ``ready`` stays blocked."""
+    locked: list[str] = []
+    for task in _hermes.list_tasks(conn, status="ready"):
+        if _enforce_single_final_review_card(ctx, conn, task) is not None:
+            locked.append(task.id)
+    return locked
 
 
 def _check_final_review_worker_guards(
@@ -604,81 +625,28 @@ def _check_final_review_worker_guards(
     routes: dict[str, Any],
     current_profile: str,
 ) -> dict[str, str] | None:
-    """Zero-token worker-side guards for audit-only ``[Final Review]`` cards.
+    """Zero-token pre-LLM guard for audit-only ``[Final Review]`` cards.
 
-    1. Blocks immediately if the card was returned after review (a ``changes_requested`` event
-       newer than the latest ``review_requested`` event) so the implementer never re-audits in a loop.
-    2. Verifies that the ``superpowers`` plugin is installed and enabled in the configured reviewer
-       profile so the reviewer-side ``kanban_request_changes`` guard is active.
+    1. Blocks if running on ``reviewer`` profile (``[Final Review]`` runs on the worker profile
+       with a model override and never switches to ``reviewer``).
+    2. Permanently keeps any previously blocked ``[Final Review]`` card in ``blocked (needs_input)``
+       so it never re-runs after parent auto-promotion or unblocking.
     """
-    reviewer = str(routes.get("reviewer_profile") or "").strip()
-    if reviewer and current_profile == reviewer:
-        return None
     if not _is_final_review_card(task):
         return None
     try:
-        events = _hermes.list_events(conn, task.id)
-        latest_review_req_id = max(
-            (int(getattr(ev, "id", 0) or 0) for ev in events if getattr(ev, "kind", None) == "review_requested"),
-            default=0,
-        )
-        later_changes = [
-            ev
-            for ev in events
-            if getattr(ev, "kind", None) == "changes_requested"
-            and int(getattr(ev, "id", 0) or 0) > latest_review_req_id
-        ]
-        if later_changes:
-            payload = getattr(later_changes[-1], "payload", None) or {}
-            findings = str(payload.get("reason") or payload.get("summary") or "").strip()
-            note = "Audit-only [Final Review] card: remediation is a separate patch card; unblock only after the patch card lands."
-            reason = f"{findings}\n{note}" if findings else note
-            if getattr(task, "status", None) != "blocked":
-                _hermes.block_card(conn, task.id, kind="needs_input", reason=reason)
-            marker = "[superpowers/final-review-return]"
-            comments = _hermes.list_comments(conn, task.id)
-            if not any(marker in str(getattr(c, "body", "") or "") for c in comments):
-                _hermes.add_comment(
-                    conn,
-                    task.id,
-                    author="superpowers",
-                    body=f"{marker} {reason}",
-                    ctx=ctx,
-                    prefer_public_tool=False,
-                )
-            return {
-                "action": "block",
-                "message": f"Blocked by Superpowers: {note}",
-            }
-
-        active = False
-        if reviewer:
-            installed = _hermes.plugin_installed("superpowers", profile=reviewer)
-            rev_cfg = _hermes.load_profile_config(reviewer)
-            active = bool(installed and _is_plugin_enabled_in_config(rev_cfg, "superpowers"))
-        if not active:
-            msg = (
-                f"Superpowers plugin is not enabled in reviewer profile '{reviewer}'; "
-                "the reviewer-side [Final Review] return guard is inactive. "
-                "Enable superpowers in that profile's plugins.enabled, install the current "
-                "plugin revision there, then unblock this card."
+        reviewer = str(routes.get("reviewer_profile") or "").strip()
+        if reviewer and current_profile == reviewer:
+            reason = (
+                "[Final Review] is an audit-only gate card that runs on the worker profile with a model override "
+                "and never switches to the reviewer profile."
             )
             if getattr(task, "status", None) != "blocked":
-                _hermes.block_card(conn, task.id, kind="needs_input", reason=msg)
-            guard_marker = "[superpowers/final-review-guard]"
-            comments = _hermes.list_comments(conn, task.id)
-            if not any(guard_marker in str(getattr(c, "body", "") or "") for c in comments):
-                _hermes.add_comment(
-                    conn,
-                    task.id,
-                    author="superpowers",
-                    body=f"{guard_marker} {msg}",
-                    ctx=ctx,
-                    prefer_public_tool=False,
-                )
-            return {"action": "block", "message": msg}
+                _hermes.block_card(conn, task.id, kind="needs_input", reason=reason)
+            return {"action": "block", "message": f"Blocked by Superpowers: {reason}"}
+        return _enforce_single_final_review_card(ctx, conn, task)
     except Exception as exc:  # pragma: no cover - hook must fail open
-        logger.warning("superpowers: final-review worker guard failed for %s: %s", getattr(task, "id", "?"), exc)
+        logger.warning("superpowers: final-review guard failed for %s: %s", getattr(task, "id", "?"), exc)
     return None
 
 
@@ -729,6 +697,15 @@ def check_reviewer_pre_llm(
             )
             if redirect is not None:
                 return redirect
+            fr_veto = _check_final_review_worker_guards(
+                None,
+                conn,
+                task,
+                routes=routes,
+                current_profile=cur_prof,
+            )
+            if fr_veto is not None:
+                return fr_veto
             if not getattr(task, "model_override", None):
                 return None
             if _has_crit_marker(task):
@@ -829,6 +806,7 @@ def on_dispatch_tick(ctx: Any, board: str | None = None, **_: Any) -> None:
     try:
         with _hermes.connect_board(board) as conn:
             enforce_human_decision_cards(conn, board=board)
+            enforce_final_review_cards(ctx, conn)
             for task in _hermes.list_tasks(conn, status="ready"):
                 process_card_escalation(ctx, conn, task.id, board=board, in_hook=True)
     except Exception as exc:  # pragma: no cover - hook must fail open
@@ -1029,7 +1007,7 @@ def on_pre_tool(
             }
     task_id = os.environ.get("HERMES_KANBAN_TASK", "").strip()
 
-    if tool_name == "kanban_request_changes" and task_id and _hermes.has_kanban_db():
+    if tool_name in {"kanban_request_changes", "kanban_request_review"} and task_id and _hermes.has_kanban_db():
         try:
             board = os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None
             with _hermes.connect_board(board) as conn:
@@ -1038,15 +1016,15 @@ def on_pre_tool(
                 return {
                     "action": "block",
                     "message": (
-                        "Blocked by Superpowers: [Final Review] is an audit-only gate card and is not "
-                        "returned to the implementer for rework. Post your complete findings (file:line + "
-                        "reproduction) in a kanban_comment, then call kanban_block(kind='needs_input') with "
-                        "a one-line summary so the card parks for a human decision. Approve with "
-                        "kanban_complete only when there are no blockers."
+                        "Blocked by Superpowers: [Final Review] is an audit-only gate card that runs on the "
+                        "worker profile with a model override and never switches to reviewer or returns for rework. "
+                        "Before blocking, update the card text/comment in plain words explaining why it is blocked "
+                        "and the proposed solution(s) (without a 'do nothing / leave blocked' option), then call "
+                        "kanban_block(kind='needs_input'). Approve with kanban_complete only when there are no blockers."
                     ),
                 }
         except Exception as exc:  # pragma: no cover - hook must fail open
-            logger.warning("superpowers: final-review request_changes guard failed for %s: %s", task_id, exc)
+            logger.warning("superpowers: final-review tool guard failed for %s: %s", task_id, exc)
         return None
 
     if tool_name == "terminal" and isinstance(args, dict):

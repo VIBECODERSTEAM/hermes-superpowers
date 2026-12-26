@@ -25,7 +25,7 @@ Call `superpowers_publish_plan` with:
 
 `superpowers_publish_plan` deterministically creates:
 1. **`Task 1 -> Task 2 -> ... -> Task N`** (`[review]`, `created_by="user"`, `workspace="dir:<worktree>"`, `verify: <cmd>`).
-2. **`[Final Review]`** (`[crit] [review]`, parent = last task, runs full suite `verify:` and routes to independent `reviewer` profile).
+2. **`[Final Review]`** (`[crit]`, parent = last task, runs full suite `verify:` on the worker profile with model override; never switches to `reviewer`).
 3. **`[Decision] [human] [local-only]`** (unassigned, `blocked` with `needs_input`, parent = Final Review — pauses visibly for human choice).
 
 ## Phase 3: How Cards Execute & Escalate (All Inside One Card)
@@ -36,6 +36,7 @@ Every implementation card stays on the **same card** through all retries and rev
 3. **2nd Failed Review (`changes_requested` #2):** Superpowers upgrades the existing card's `model_override` to **Mom-grade** for Attempt 3+, preserving prompt-cache prefixes and full card history.
 4. **Subsequent Failures Under Mom:** `calling-mom`'s native advisory & **Olymp** mechanisms remain 100% preserved — Mom is nudged to consult native `second_opinion` (which runs `calling-mom`'s `_GATE` and Olymp caps) before the card is ever parked for human input.
 5. **Explicit Human Resume Reset:** Routine human questions/comments never erase escalation progress. Only an explicit human resume/retry (manual unblock or `/retry` / `[retry]` / `[reset]` / `[you via calling-mom]`) resets failure counters while preserving 100% of card comments and advice.
+6. **Audit-Only `[Final Review]` Blocking & Remediation:** `[Final Review]` runs on the worker profile with a model override and never switches to `reviewer`. If it finds blockers, update the card text/comment in plain words explaining why it is blocked and the proposed solution(s) (without listing a "do nothing / leave blocked" option, since leaving it blocked is the default), then call `kanban_block(kind="needs_input")`. A blocked `[Final Review]` card stays permanently blocked as audit evidence — remediate by creating child fix task card(s) followed by a new `[Final Review]` card.
 
 ## Phase 4: Monitor & Hand Off to Branch Finishing
 

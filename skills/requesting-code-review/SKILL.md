@@ -1,11 +1,11 @@
 ---
 name: requesting-code-review
-description: Use when performing an independent per-card code review or Final Whole-Branch Review on Hermes Kanban [review] cards
+description: Use when performing an independent per-card code review on Hermes Kanban [review] cards
 ---
 
 # Requesting & Performing Code Review (Hermes Kanban)
 
-Every implementation card and the Final Whole-Branch Review card carry `[review]` so `calling-mom` routes completion to the independent `reviewer` profile.
+Every implementation card carries `[review]` so `calling-mom` routes completion to the independent `reviewer` profile. (`[Final Review]` is an audit-only gate card that runs on the worker profile with a model override and never switches to `reviewer`.)
 
 ## Context & Verification Efficiency
 

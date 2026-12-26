@@ -73,15 +73,16 @@ def test_shared_worktree_chains_all_tasks_strictly_sequentially_with_independent
         assert "## Execution & Review Contract" not in tk.body
         assert "kanban_show" not in tk.body
 
-    # Final Whole-Branch Review enforces independent [crit] [review]
+    # Final Whole-Branch Review runs on worker profile with [crit] (model override), no [review] switch
     assert "[crit]" in final_task.title
-    assert "[review]" in final_task.title
+    assert "[review]" not in final_task.title
+    assert "[review]" not in final_task.body
     assert final_task.assignee == "coder"
     assert final_task.created_by == "user"
     assert "verify: pytest -q" in final_task.body
 
 
-def test_final_review_body_interpolates_custom_reviewer_profile_name(fake_hermes_env, tmp_path):
+def test_final_review_body_stays_on_worker_profile_without_reviewer_handoff(fake_hermes_env, tmp_path):
     import tools
 
     fake_hermes_env.config["calling_mom"]["review"]["reviewer"] = "sec-auditor"
@@ -91,8 +92,9 @@ def test_final_review_body_interpolates_custom_reviewer_profile_name(fake_hermes
     assert res["ok"] is True
     conn = fake_hermes_env.db.connection("default")
     final_task = fake_hermes_env.db.get_task(conn, res["final_review_id"])
-    assert "(`sec-auditor`)" in final_task.body
-    assert "(`reviewer`)" not in final_task.body
+    assert "(`sec-auditor`)" not in final_task.body
+    assert "kanban_block(kind='needs_input')" in final_task.body
+    assert "proposed solution" in final_task.body.lower()
 
 
 def test_isolated_worktree_mode_is_cleanly_rejected_in_v1_with_zero_orphan_cards(fake_hermes_env, tmp_path):

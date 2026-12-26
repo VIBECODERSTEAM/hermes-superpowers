@@ -1892,7 +1892,7 @@ def test_reviewer_pre_llm_preserves_model_override_for_crit_in_title(fake_hermes
     fake_hermes_env.config["calling_mom"].pop("marker", None)
     conn, tid = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Whole-branch spec & quality review [crit] [review]",
+        title="[plan:v64] [Task 10/38] Critical migration [crit] [review]",
         body="Full review",
     )
     fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
@@ -1914,7 +1914,7 @@ def test_reviewer_pre_llm_preserves_model_override_for_crit_in_body(fake_hermes_
     fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[crit]"}}
     conn, tid = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Whole-branch review [review]",
+        title="[plan:v64] [Task 11/38] Critical migration [review]",
         body="Requires deep audit [crit]",
     )
     fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
@@ -1936,7 +1936,7 @@ def test_reviewer_pre_llm_preserves_model_override_for_mixed_case_crit(fake_herm
     fake_hermes_env.profile_configs["default"] = {"calling_mom": {"marker": "[crit]"}}
     conn, tid = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Security audit [CRIT] [review]",
+        title="[plan:v64] [Task 12/38] Security audit [CRIT] [review]",
         body="Audit",
     )
     fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
@@ -1984,12 +1984,12 @@ def test_reviewer_pre_llm_honors_custom_default_profile_marker(fake_hermes_env, 
     fake_hermes_env.config["calling_mom"]["marker"] = "[crit]"
     conn, tid_esc = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Custom marker [ESCALATE] [review]",
+        title="[plan:v64] [Task 13/38] Custom marker [ESCALATE] [review]",
         body="Uses custom marker",
     )
     _, tid_crit = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Default marker [crit] [review]",
+        title="[plan:v64] [Task 14/38] Default marker [crit] [review]",
         body="Should NOT match custom marker",
     )
     for tid in (tid_esc, tid_crit):
@@ -2017,7 +2017,7 @@ def test_reviewer_pre_llm_falls_back_to_crit_when_default_config_missing_marker(
     fake_hermes_env.profile_configs["default"] = {}
     conn, tid = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Fallback test [crit] [review]",
+        title="[plan:v64] [Task 15/38] Fallback test [crit] [review]",
         body="No marker in default config",
     )
     fake_hermes_env.db.set_model_override(conn, tid, "gpt-6.3-astra", provider="openai-codex")
@@ -2033,42 +2033,45 @@ def test_reviewer_pre_llm_falls_back_to_crit_when_default_config_missing_marker(
     assert not any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid))
 
 
-def test_pre_tool_blocks_kanban_request_changes_on_final_review_title_and_body(fake_hermes_env, monkeypatch):
+def test_pre_tool_blocks_review_and_changes_on_final_review_title_only(fake_hermes_env, monkeypatch):
     import escalation
 
-    conn, tid_title = _create_impl_card(
+    _, tid_title = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Whole-branch spec & quality review [crit] [review]",
+        title="[plan:v64] [Final Review] Whole-branch spec & quality review [crit]",
         body="Audit the branch.",
     )
-    _, tid_body = _create_impl_card(
+    _, tid_body_only = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] Whole-branch audit [review]",
-        body="This is a [final review] gate card.",
+        title="[plan:v64] [Task 2/5] Normal card [review]",
+        body="Mentions [Final Review] in body prose only.",
     )
     monkeypatch.setenv("HERMES_KANBAN_BOARD", "default")
-    # Must NOT skip when running inside the reviewer profile
-    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "coder")
 
-    for tid in (tid_title, tid_body):
-        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    # Title with [Final Review] blocks both kanban_request_changes and kanban_request_review
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid_title)
+    for tool in ("kanban_request_changes", "kanban_request_review"):
         res = escalation.on_pre_tool(
             None,
-            tool_name="kanban_request_changes",
+            tool_name=tool,
             args={"reason": "Found blocker at foo.py:12"},
-            session_id="rev-sess",
+            session_id="worker-sess",
         )
-        assert isinstance(res, dict)
+        assert isinstance(res, dict), f"Expected block for {tool}"
         assert res.get("action") == "block"
         msg = res.get("message", "")
         assert "[Final Review]" in msg
-        assert "kanban_comment" in msg
         assert "kanban_block(kind='needs_input')" in msg
         assert "kanban_complete" in msg
 
-        # kanban_complete and kanban_request_review remain unaffected
-        assert escalation.on_pre_tool(None, tool_name="kanban_complete", args={}, session_id="rev-sess") is None
-        assert escalation.on_pre_tool(None, tool_name="kanban_request_review", args={}, session_id="rev-sess") is None
+    # kanban_complete remains unaffected
+    assert escalation.on_pre_tool(None, tool_name="kanban_complete", args={}, session_id="worker-sess") is None
+
+    # Mentioning [Final Review] only in body does NOT trigger the guard (title-only discriminator)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid_body_only)
+    assert escalation.on_pre_tool(None, tool_name="kanban_request_changes", args={}, session_id="worker-sess") is None
+    assert escalation.on_pre_tool(None, tool_name="kanban_request_review", args={}, session_id="worker-sess") is None
 
 
 def test_pre_tool_allows_kanban_request_changes_on_non_final_review_cards(fake_hermes_env, monkeypatch):
@@ -2113,144 +2116,111 @@ def test_pre_tool_kanban_request_changes_fails_open_on_db_error(fake_hermes_env,
     assert res is None
 
 
-def test_worker_pre_llm_blocks_final_review_returned_after_changes_requested_and_dedupes(
+def test_final_review_stays_blocked_forever_after_remediation_parent_promotion(
     fake_hermes_env, mock_ctx, monkeypatch
 ):
+    """Exact t_a96cf667 repro: once a [Final Review] card has been blocked, unblocking it and
+    linking remediation parents that later complete (todo -> ready) must NEVER re-run it;
+    dispatch tick, task claim, and worker pre-LLM must re-block it with zero tokens and no loop."""
     import escalation
 
-    fake_hermes_env.profile_configs["reviewer"] = {"plugins": {"enabled": ["superpowers"]}}
-    conn, tid = _create_impl_card(
+    conn, tid_fr = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Whole-branch review [crit] [review]",
+        title="[plan:mv] [Final Review] Whole-branch spec & quality review [crit]",
         body="Audit-only gate",
     )
-    fake_hermes_env.db._record_event(conn, tid, "review_requested", {"summary": "submitted"})
-    fake_hermes_env.db.request_changes(conn, tid, reason="Blocker at app/ledger.py:42")
-    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "coder")
+    # 1. Card is blocked (needs_input) during its audit
+    fake_hermes_env.db.block_task(conn, tid_fr, kind="needs_input", reason="Found 2 blockers")
+    assert fake_hermes_env.db.get_task(conn, tid_fr).status == "blocked"
 
-    verdict = escalation.check_worker_pre_llm(mock_ctx, task_id=tid, board="default")
-    assert isinstance(verdict, dict)
-    assert verdict.get("action") == "block"
+    # 2. Remediation patch card linked as parent, then [Final Review] unblocked -> lands in todo
+    _, tid_patch = _create_impl_card(fake_hermes_env, title="[Patch J1] Fix blocker [review]", body="Fix")
+    fake_hermes_env.db.link_tasks(conn, tid_patch, tid_fr)
+    fake_hermes_env.db.unblock_task(conn, tid_fr)
+    assert fake_hermes_env.db.get_task(conn, tid_fr).status == "todo"
 
-    task = fake_hermes_env.db.get_task(conn, tid)
+    # 3. Remediation patch completes -> kernel auto-promotes [Final Review] todo -> ready
+    fake_hermes_env.db.complete_task(conn, tid_patch, summary="Fixed")
+    assert fake_hermes_env.db.get_task(conn, tid_fr).status == "ready"
+
+    # 4. Dispatch tick immediately locks it back to blocked (needs_input) with deduped comment
+    escalation.on_dispatch_tick(mock_ctx, board="default")
+    task = fake_hermes_env.db.get_task(conn, tid_fr)
     assert task.status == "blocked"
     assert task.block_kind == "needs_input"
-    assert "Blocker at app/ledger.py:42" in (task.block_reason or "")
-    assert "separate patch card" in (task.block_reason or "")
+    assert len([c for c in fake_hermes_env.db.list_comments(conn, tid_fr) if "[superpowers/final-review-locked]" in c.body]) == 1
 
-    comments = fake_hermes_env.db.list_comments(conn, tid)
-    marker_comments = [c for c in comments if "[superpowers/final-review-return]" in c.body]
-    assert len(marker_comments) == 1
+    # Second dispatch tick is a no-op (no loop, no duplicate comment)
+    escalation.on_dispatch_tick(mock_ctx, board="default")
+    assert fake_hermes_env.db.get_task(conn, tid_fr).status == "blocked"
+    assert len([c for c in fake_hermes_env.db.list_comments(conn, tid_fr) if "[superpowers/final-review-locked]" in c.body]) == 1
 
-    # Repeat call must dedupe the marker comment and still block
-    verdict2 = escalation.check_worker_pre_llm(mock_ctx, task_id=tid, board="default")
-    assert isinstance(verdict2, dict)
-    assert verdict2.get("action") == "block"
-    comments2 = fake_hermes_env.db.list_comments(conn, tid)
-    assert len([c for c in comments2 if "[superpowers/final-review-return]" in c.body]) == 1
+    # 5. Even if it somehow reaches running in worker pre-LLM, worker gets zero-token veto & re-blocked
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (tid_fr,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "coder")
+    verdict = escalation.check_worker_pre_llm(mock_ctx, task_id=tid_fr, board="default")
+    assert isinstance(verdict, dict) and verdict.get("action") == "block"
+    assert fake_hermes_env.db.get_task(conn, tid_fr).status == "blocked"
+    assert fake_hermes_env.db.get_task(conn, tid_fr).block_kind == "needs_input"
+    assert not any(ev.kind == "reclaimed" for ev in fake_hermes_env.db.list_events(conn, tid_fr))
 
 
-def test_worker_pre_llm_final_review_no_changes_requested_or_non_marker_or_reviewer_profile(
+def test_final_review_unused_runs_normally_and_never_runs_on_reviewer_or_peak_defer(
     fake_hermes_env, mock_ctx, monkeypatch
 ):
+    import datetime as dt
     import escalation
 
-    fake_hermes_env.profile_configs["reviewer"] = {"plugins": {"enabled": ["superpowers"]}}
     monkeypatch.setattr("escalation._hermes.current_profile", lambda: "coder")
 
-    # 1. Fresh [Final Review] card with no changes_requested -> None
+    # 1. Fresh, unused [Final Review] card (never blocked) runs normally without human release
     conn, tid_fresh = _create_impl_card(
         fake_hermes_env,
-        title="[plan:v64] [Final Review] Fresh gate [review]",
+        title="[plan:v64] [Final Review] Fresh gate [crit]",
         body="Audit-only gate",
     )
+    escalation.on_dispatch_tick(mock_ctx, board="default")
+    assert fake_hermes_env.db.get_task(conn, tid_fresh).status == "ready"
     assert escalation.check_worker_pre_llm(mock_ctx, task_id=tid_fresh, board="default") is None
     assert fake_hermes_env.db.get_task(conn, tid_fresh).status == "ready"
 
-    # 2. Non-Final-Review card with review_requested then changes_requested -> None
+    # 2. Legacy/misrouted [Final Review] card on reviewer profile is zero-token blocked (never runs on reviewer)
+    conn.execute("UPDATE tasks SET status = 'running', assignee = 'reviewer' WHERE id = ?", (tid_fresh,))
+    conn.commit()
+    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
+    rev_verdict = escalation.check_reviewer_pre_llm(task_id=tid_fresh, board="default")
+    assert isinstance(rev_verdict, dict) and rev_verdict.get("action") == "block"
+    assert fake_hermes_env.db.get_task(conn, tid_fresh).status == "blocked"
+
+    # 3. Non-Final-Review card with prior blocked event still runs normally when unblocked
     _, tid_normal = _create_impl_card(
         fake_hermes_env,
         title="[plan:v64] [Task 4/10] Normal implementation [review]",
-        body="Normal card",
+        body="Mentions [Final Review] in body only",
     )
-    fake_hermes_env.db._record_event(conn, tid_normal, "review_requested", {"summary": "submitted"})
-    fake_hermes_env.db.request_changes(conn, tid_normal, reason="Fix bug")
-    assert escalation.check_worker_pre_llm(mock_ctx, task_id=tid_normal, board="default") is None
-    assert fake_hermes_env.db.get_task(conn, tid_normal).status == "ready"
-
-    # 3. current_profile == reviewer on returned [Final Review] card -> None with no side effects
-    _, tid_rev = _create_impl_card(
-        fake_hermes_env,
-        title="[plan:v64] [Final Review] Reviewer profile skip [review]",
-        body="Audit-only gate",
-    )
-    fake_hermes_env.db._record_event(conn, tid_rev, "review_requested", {"summary": "submitted"})
-    fake_hermes_env.db.request_changes(conn, tid_rev, reason="Blocker")
-    before_comments = len(fake_hermes_env.db.list_comments(conn, tid_rev))
-    monkeypatch.setattr("escalation._hermes.current_profile", lambda: "reviewer")
-    assert escalation.check_worker_pre_llm(mock_ctx, task_id=tid_rev, board="default") is None
-    assert fake_hermes_env.db.get_task(conn, tid_rev).status == "ready"
-    assert len(fake_hermes_env.db.list_comments(conn, tid_rev)) == before_comments
-
-
-def test_worker_pre_llm_checks_superpowers_active_in_reviewer_profile(fake_hermes_env, mock_ctx, monkeypatch):
-    import escalation
-
+    fake_hermes_env.db.block_task(conn, tid_normal, kind="needs_input", reason="Question")
+    fake_hermes_env.db.unblock_task(conn, tid_normal)
     monkeypatch.setattr("escalation._hermes.current_profile", lambda: "coder")
+    escalation.on_dispatch_tick(mock_ctx, board="default")
+    assert fake_hermes_env.db.get_task(conn, tid_normal).status == "ready"
+    assert escalation.check_worker_pre_llm(mock_ctx, task_id=tid_normal, board="default") is None
 
-    # Case 1: plugins.enabled lacks superpowers -> warning comment + block (deduped)
-    fake_hermes_env.profile_configs["reviewer"] = {"plugins": {"enabled": ["calling-mom"]}}
-    conn, tid1 = _create_impl_card(
-        fake_hermes_env,
-        title="[plan:v64] [Final Review] Missing enabled [review]",
-        body="Audit",
-    )
-    v1 = escalation.check_worker_pre_llm(mock_ctx, task_id=tid1, board="default")
-    assert isinstance(v1, dict) and v1.get("action") == "block"
-    assert "reviewer" in v1.get("message", "")
-    assert fake_hermes_env.db.get_task(conn, tid1).status == "blocked"
-    assert fake_hermes_env.db.get_task(conn, tid1).block_kind == "needs_input"
-    assert len([c for c in fake_hermes_env.db.list_comments(conn, tid1) if "[superpowers/final-review-guard]" in c.body]) == 1
-    # Repeat dedupes warning comment
-    v1b = escalation.check_worker_pre_llm(mock_ctx, task_id=tid1, board="default")
-    assert isinstance(v1b, dict) and v1b.get("action") == "block"
-    assert len([c for c in fake_hermes_env.db.list_comments(conn, tid1) if "[superpowers/final-review-guard]" in c.body]) == 1
-
-    # Case 2: plugins.enabled has superpowers, but plugins.disabled also lists it -> warning comment + block
-    fake_hermes_env.profile_configs["reviewer"] = {
-        "plugins": {"enabled": ["superpowers"], "disabled": ["superpowers"]}
+    # 4. defer_deepseek_card_after_review skips [Final Review] child cards
+    fake_hermes_env.profile_configs["coder"] = {
+        "model": {"provider": "deepseek", "default": "deepseek-flash"},
+        "superpowers": {"deepseek_offpeak_only": True},
     }
-    _, tid2 = _create_impl_card(
-        fake_hermes_env,
-        title="[plan:v64] [Final Review] Disabled in reviewer [review]",
+    _, tid_parent = _create_impl_card(fake_hermes_env, title="[Task 1/1] Last task [review]", body="Code")
+    tid_child_fr = fake_hermes_env.db.create_task(
+        conn,
+        title="[plan:v64] [Final Review] Child gate [crit]",
         body="Audit",
+        assignee="coder",
+        parents=[tid_parent],
     )
-    v2 = escalation.check_worker_pre_llm(mock_ctx, task_id=tid2, board="default")
-    assert isinstance(v2, dict) and v2.get("action") == "block"
-    assert fake_hermes_env.db.get_task(conn, tid2).status == "blocked"
-    assert any("[superpowers/final-review-guard]" in c.body for c in fake_hermes_env.db.list_comments(conn, tid2))
-
-    # Case 3: plugin not installed in reviewer profile -> warning comment + block
-    fake_hermes_env.profile_configs["reviewer"] = {"plugins": {"enabled": ["superpowers"]}}
-    monkeypatch.setattr("escalation._hermes.plugin_installed", lambda slug, profile=None: False)
-    _, tid3 = _create_impl_card(
-        fake_hermes_env,
-        title="[plan:v64] [Final Review] Not installed [review]",
-        body="Audit",
-    )
-    v3 = escalation.check_worker_pre_llm(mock_ctx, task_id=tid3, board="default")
-    assert isinstance(v3, dict) and v3.get("action") == "block"
-    assert fake_hermes_env.db.get_task(conn, tid3).status == "blocked"
-    assert any("[superpowers/final-review-guard]" in c.body for c in fake_hermes_env.db.list_comments(conn, tid3))
-
-    # Case 4: installed and enabled -> no warning, no block
-    monkeypatch.setattr("escalation._hermes.plugin_installed", lambda slug, profile=None: slug == "superpowers")
-    _, tid4 = _create_impl_card(
-        fake_hermes_env,
-        title="[plan:v64] [Final Review] Active reviewer [review]",
-        body="Audit",
-    )
-    v4 = escalation.check_worker_pre_llm(mock_ctx, task_id=tid4, board="default")
-    assert v4 is None
-    assert fake_hermes_env.db.get_task(conn, tid4).status == "ready"
-    assert not any("[superpowers/final-review-guard]" in c.body for c in fake_hermes_env.db.list_comments(conn, tid4))
+    fake_hermes_env.db.complete_task(conn, tid_parent, summary="Done")
+    peak_time = dt.datetime(2026, 12, 21, 2, 0, tzinfo=dt.timezone.utc)  # Mon 02:00 UTC (peak)
+    deferred = escalation.defer_deepseek_card_after_review(conn, tid_parent, approved=True, now=peak_time)
+    assert tid_child_fr not in deferred
+    assert fake_hermes_env.db.get_task(conn, tid_child_fr).status == "ready"
