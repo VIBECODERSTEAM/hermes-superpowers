@@ -1290,16 +1290,34 @@ def _run_ohmygame_setup_interactive(
                     lres = ohmygame_env.respond_provider_auth(omg_bin_live, op_id, prompt_id, chosen_val)
 
                 if lres.get("ok"):
-                    # Verify real provider status from `omg provider list --json` instead of trusting exit code 0 alone
-                    check_prov = ohmygame_env.run_omg_json(omg_bin_live, ["provider", "list"], lan_address=omg["lan_address"])
-                    verified_set = False
-                    if check_prov.get("ok"):
+                    def _check_provider_auth() -> bool:
+                        check_prov = ohmygame_env.run_omg_json(
+                            omg_bin_live, ["provider", "list"], lan_address=omg["lan_address"]
+                        )
+                        if not check_prov.get("ok"):
+                            return True
                         for pitem in ohmygame_env._extract_list(check_prov.get("data"), "providers", "items"):
                             if ohmygame_env._extract_provider_id(pitem) == pid:
-                                verified_set = ohmygame_env._provider_is_configured(pitem)
+                                return ohmygame_env._provider_is_configured(pitem)
+                        return False
+
+                    verified_set = _check_provider_auth()
+                    if not verified_set and use_menu and _hermes.has_menu():
+                        msg = str(lres.get("text") or "Finish the login step in your browser, then check again.")
+                        while not verified_set:
+                            vidx = _hermes.menu(
+                                f"Complete sign-in for '{pid}' in your browser",
+                                [
+                                    "Check login status again (after entering code / finishing sign-in)",
+                                    "Back to Providers list",
+                                ],
+                                default=0,
+                                footer=f"{msg}\n{_OMG_PROVIDERS_FOOTER}",
+                            )
+                            if vidx != 0:
                                 break
-                    else:
-                        verified_set = True
+                            verified_set = _check_provider_auth()
+
                     if verified_set:
                         keys_updated = True
                         refreshed_auth = True
@@ -1313,14 +1331,7 @@ def _run_ohmygame_setup_interactive(
                         say(f"    [OK] Signed in to '{pid}'.")
                     else:
                         msg = str(lres.get("text") or "Finish the login step, then check again.")
-                        if use_menu and _hermes.has_menu():
-                            _hermes.menu(
-                                f"Login for '{pid}' is not complete yet",
-                                ["Back to Providers list"],
-                                default=0,
-                                footer=f"{msg}\n{_OMG_PROVIDERS_FOOTER}",
-                            )
-                        else:
+                        if not (use_menu and _hermes.has_menu()):
                             say(f"    [WARN] Login for '{pid}' is not complete yet:\n{msg}")
                         continue
                 else:
