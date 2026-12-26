@@ -1006,7 +1006,12 @@ def _run_ohmygame_setup_interactive(
                 mm = str(item.get("model") or "").strip()
                 if not mm:
                     continue
-                if ohmygame_env.provider_matches_model(pid, mp, mm):
+                if ohmygame_env.provider_matches_model(
+                    pid,
+                    mp,
+                    mm,
+                    plugin_id=str((catalog.get(pid) or {}).get("plugin") or ""),
+                ):
                     media_hits.setdefault(cat, []).append(mm)
                     if mm not in display_labels:
                         ordered.append(mm)
@@ -1256,28 +1261,19 @@ def _run_ohmygame_setup_interactive(
                     say(f"    [OK] Signed in to '{pid}'.")
                 else:
                     err_msg = str(lres.get("error") or "Login failed.")
-                    extra_hint = ""
-                    if pid == "openai":
-                        extra_hint = (
-                            "Note: 'openai' uses an API key. For ChatGPT/Codex OAuth login, "
-                            "select provider 'openai-codex' instead."
-                        )
-                    elif pid == "google":
-                        extra_hint = (
-                            "Note: 'google' uses a Gemini API key. For Google account OAuth, "
-                            "select a supported OAuth provider in the list."
-                        )
+                    extra_hint = (
+                        f"Try running directly in SSH to see full output: omg provider login {pid}"
+                    )
                     if use_menu and _hermes.has_menu():
                         _hermes.menu(
                             f"Login failed for '{pid}': {err_msg}",
                             ["Back to Providers list"],
                             default=0,
-                            footer=(extra_hint + "\n" if extra_hint else "") + _OMG_PROVIDERS_FOOTER,
+                            footer=f"{extra_hint}\n{_OMG_PROVIDERS_FOOTER}",
                         )
                     else:
                         say(f"    [WARN] Login failed for '{pid}': {err_msg}")
-                        if extra_hint:
-                            say(f"           {extra_hint}")
+                        say(f"           {extra_hint}")
                     continue
             elif auth_choice == "3" and omg_bin_live and info.get("configured") and not lang_models:
                 fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)

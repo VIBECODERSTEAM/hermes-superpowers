@@ -800,9 +800,16 @@ _PROVIDER_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
 )
 
 
-def provider_matches_model(provider_id: str, model_provider: str, model_id: str = "") -> bool:
-    """Return True if a media model belongs to ``provider_id`` (handles aliases like google <-> google-gemini)."""
+def provider_matches_model(
+    provider_id: str,
+    model_provider: str,
+    model_id: str = "",
+    *,
+    plugin_id: str = "",
+) -> bool:
+    """Return True if a media model belongs to ``provider_id`` (uses ``plugin_id`` from omg when present)."""
     pid = str(provider_id or "").strip().lower()
+    plug = str(plugin_id or "").strip().lower()
     mp = str(model_provider or "").strip().lower()
     mid = str(model_id or "").strip().lower()
     if not pid:
@@ -811,7 +818,7 @@ def provider_matches_model(provider_id: str, model_provider: str, model_id: str 
         mp = mid.split("/", 1)[0].strip()
     if not mp:
         return False
-    if mp == pid:
+    if mp == pid or (plug and mp == plug):
         return True
     if mp.startswith(f"{pid}-") or pid.startswith(f"{mp}-"):
         return True
@@ -862,6 +869,7 @@ def _provider_is_configured(item: dict[str, Any]) -> bool:
         "has_key",
         "hasKey",
         "keySet",
+        "set",
         "hasApiKey",
         "authenticated",
         "hasAuth",
@@ -968,22 +976,33 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
             if not pid:
                 continue
             raw_kind = str(item.get("kind") or item.get("type") or "").strip().lower()
-            kind = "gateway" if (raw_kind == "gateway" or pid in KNOWN_GATEWAY_IDS) else "provider"
-            caps = item.get("capabilities") if isinstance(item.get("capabilities"), list) else []
+            is_gw = bool(item.get("gateway")) or raw_kind == "gateway" or pid in KNOWN_GATEWAY_IDS
+            kind = "gateway" if is_gw else "provider"
+            caps_raw = item.get("kinds") if isinstance(item.get("kinds"), list) else item.get("capabilities")
+            caps = caps_raw if isinstance(caps_raw, list) else []
             models_raw = item.get("models") if isinstance(item.get("models"), list) else []
             models = [
                 str(m.get("id") or m.get("name") or "") if isinstance(m, dict) else str(m)
                 for m in models_raw
             ]
             models = [m for m in models if m]
+            auth_methods_raw = item.get("authMethods") if isinstance(item.get("authMethods"), list) else []
+            auth_types = [
+                str(am.get("type") or "").strip().lower()
+                for am in auth_methods_raw
+                if isinstance(am, dict) and str(am.get("type") or "").strip()
+            ]
             normalized_provs.append({
                 "id": pid,
-                "name": str(item.get("name") or pid),
+                "name": str(item.get("title") or item.get("name") or pid),
                 "kind": kind,
                 "configured": _provider_is_configured(item),
                 "enabled": bool(item.get("enabled", _provider_is_configured(item))),
                 "capabilities": [str(c).strip().lower() for c in caps if str(c).strip()],
                 "models": models,
+                "plugin": str(item.get("plugin") or "").strip(),
+                "auth_methods": auth_types,
+                "oauth_only": bool(item.get("oauthOnly")),
             })
         probe["providers"] = normalized_provs
 
