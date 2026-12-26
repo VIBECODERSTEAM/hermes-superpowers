@@ -1721,37 +1721,95 @@ def run_setup(
             )
             sp_updates["mom"] = {"provider": mom_prov, "model": mom_mod} if (mom_prov and mom_mod) else _UNSET
             if use_menu:
-                say(f"\nSuperpowers setup -> profile: {target_profile}")
-                say(f"  Review-failure Mom takeover : {f'{mom_prov}/{mom_mod}' if (mom_prov and mom_mod) else cm_mom_label}")
+                w_def = int(sp_cur["worker_review_failures_before_mom"])
+                w_raw = _hermes.text_prompt(
+                    "Worker failed reviews before Mom takeover",
+                    default=str(w_def),
+                    footer=(
+                        f"Profile: {target_profile}\n"
+                        "Setting: Worker review-failure threshold.\n"
+                        "Effect: After this many failed code reviews on a card, Mom takes over with advice."
+                    ),
+                )
+                if w_raw is not None and w_raw.isdigit() and int(w_raw) >= 1:
+                    sp_updates["worker_review_failures_before_mom"] = int(w_raw)
+                else:
+                    sp_updates["worker_review_failures_before_mom"] = w_def
 
-            try:
-                sys.stdout.flush()
-            except Exception:
-                pass
-            say("\nOptional Superpowers settings (press Enter to keep default):")
-            sp_updates["worker_review_failures_before_mom"] = _prompt_int(
-                "Worker failed reviews before Mom takeover",
-                int(sp_cur["worker_review_failures_before_mom"]),
-                minimum=1,
-                ask=ask,
-            )
-            sp_updates["mom_failures_after_advice_before_human"] = _prompt_int(
-                "Mom failed reviews (after advice) before human pause",
-                int(sp_cur["mom_failures_after_advice_before_human"]),
-                minimum=1,
-                ask=ask,
-            )
-            sp_updates["deepseek_offpeak_only"] = _prompt_bool(
-                "Defer next DeepSeek worker card during peak hours (Mon-Fri 01-04 & 06-10 UTC)",
-                bool(sp_cur["deepseek_offpeak_only"]),
-                ask=ask,
-            )
-            sp_updates["calling_mom_verify_gate"] = _prompt_choice(
-                "Delegate card verify: gate to calling-mom (skip duplicate manual run)",
-                str(sp_cur["calling_mom_verify_gate"]),
-                ("auto", "on", "off"),
-                ask=ask,
-            )
+                m_def = int(sp_cur["mom_failures_after_advice_before_human"])
+                m_raw = _hermes.text_prompt(
+                    "Mom failed reviews (after advice) before human pause",
+                    default=str(m_def),
+                    footer=(
+                        f"Profile: {target_profile}\n"
+                        "Setting: Mom review-failure threshold.\n"
+                        "Effect: Pauses the card for human review if it fails again this many times after Mom advice."
+                    ),
+                )
+                if m_raw is not None and m_raw.isdigit() and int(m_raw) >= 1:
+                    sp_updates["mom_failures_after_advice_before_human"] = int(m_raw)
+                else:
+                    sp_updates["mom_failures_after_advice_before_human"] = m_def
+
+                ds_def = bool(sp_cur["deepseek_offpeak_only"])
+                ds_idx = _hermes.menu(
+                    "Defer next DeepSeek worker card during peak hours (Mon-Fri 01-04 & 06-10 UTC)?",
+                    ["No — run DeepSeek cards immediately", "Yes — defer during peak hours"],
+                    default=1 if ds_def else 0,
+                    footer=(
+                        f"Profile: {target_profile}\n"
+                        "Setting: DeepSeek off-peak scheduling.\n"
+                        "Effect: When enabled, holds the next DeepSeek worker card during weekday peak windows."
+                    ),
+                )
+                sp_updates["deepseek_offpeak_only"] = (ds_idx == 1) if ds_idx is not None else ds_def
+
+                vg_vals = ("auto", "on", "off")
+                vg_def = str(sp_cur["calling_mom_verify_gate"])
+                vg_idx = _hermes.menu(
+                    "Delegate card verify: gate to calling-mom (skip duplicate manual run)",
+                    [
+                        "auto — Enable when calling-mom is installed",
+                        "on — Always delegate verification to calling-mom",
+                        "off — Always run verification manually",
+                    ],
+                    default=vg_vals.index(vg_def) if vg_def in vg_vals else 0,
+                    footer=(
+                        f"Profile: {target_profile}\n"
+                        "Setting: Calling Mom Verify Gate.\n"
+                        "Effect: Avoids duplicate verification runs when calling-mom already checks the card."
+                    ),
+                )
+                sp_updates["calling_mom_verify_gate"] = vg_vals[vg_idx] if vg_idx is not None else vg_def
+            else:
+                try:
+                    sys.stdout.flush()
+                except Exception:
+                    pass
+                say("\nOptional Superpowers settings (press Enter to keep default):")
+                sp_updates["worker_review_failures_before_mom"] = _prompt_int(
+                    "Worker failed reviews before Mom takeover",
+                    int(sp_cur["worker_review_failures_before_mom"]),
+                    minimum=1,
+                    ask=ask,
+                )
+                sp_updates["mom_failures_after_advice_before_human"] = _prompt_int(
+                    "Mom failed reviews (after advice) before human pause",
+                    int(sp_cur["mom_failures_after_advice_before_human"]),
+                    minimum=1,
+                    ask=ask,
+                )
+                sp_updates["deepseek_offpeak_only"] = _prompt_bool(
+                    "Defer next DeepSeek worker card during peak hours (Mon-Fri 01-04 & 06-10 UTC)",
+                    bool(sp_cur["deepseek_offpeak_only"]),
+                    ask=ask,
+                )
+                sp_updates["calling_mom_verify_gate"] = _prompt_choice(
+                    "Delegate card verify: gate to calling-mom (skip duplicate manual run)",
+                    str(sp_cur["calling_mom_verify_gate"]),
+                    ("auto", "on", "off"),
+                    ask=ask,
+                )
 
             omg_cur = dict(sp_cur.get("ohmygame") or {})
             if use_menu and _hermes.has_menu():
