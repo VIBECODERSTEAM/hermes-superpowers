@@ -747,7 +747,7 @@ def install_plugin(
         return {"ok": False, "error": "Plugin name is required."}
     try:
         proc = subprocess.run(
-            [omg_bin, "plugin", "add", name],
+            [omg_bin, "plugin", "add", name, "--yes"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -777,7 +777,7 @@ def enable_plugin(
         return {"ok": False, "error": "Plugin name is required."}
     try:
         proc = subprocess.run(
-            [omg_bin, "plugin", "enable", name],
+            [omg_bin, "plugin", "enable", name, "--yes"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
