@@ -1204,3 +1204,66 @@ def test_stage_2c_shows_language_and_media_models_together_in_provider_checkboxe
     assert res["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}
 
 
+def test_extract_media_models_parses_real_omg_beta_data_media_envelope(monkeypatch):
+    import ohmygame_env
+
+    real_payload = {
+        "ok": True,
+        "result": {
+            "text": "image: ...",
+            "data": {
+                "media": [
+                    {
+                        "media": "image",
+                        "models": [
+                            {
+                                "name": "antigravity/antigravity-image",
+                                "label": "Antigravity Image",
+                                "node": {"provider": "antigravity", "id": "antigravity-image"},
+                                "default": True,
+                            },
+                            {
+                                "name": "gemini/gemini-nano-banana-2.1",
+                                "node": {"provider": "gemini", "id": "gemini-nano-banana-2.1"},
+                                "default": False,
+                            },
+                            {
+                                "name": "gemini/gemini-3.1-flash-image",
+                                "node": {"provider": "gemini", "id": "gemini-3.1-flash-image"},
+                                "default": False,
+                            },
+                        ],
+                        "computer": "antigravity/antigravity-image",
+                    },
+                    {"media": "video", "models": []},
+                    {"media": "3d", "models": []},
+                    {"media": "audio", "models": []},
+                ],
+                "antigravityImage": True,
+            },
+        },
+    }
+
+    calls: list[list[str]] = []
+
+    def _fake_run(_bin, sub_args, **_kw):
+        calls.append(list(sub_args))
+        return {"ok": True, "data": real_payload}
+
+    monkeypatch.setattr(ohmygame_env, "run_omg_json", _fake_run)
+    fetched = ohmygame_env.fetch_all_media_models("/bin/omg", include_hidden=True)
+    assert calls == [["models", "--all"]]
+    assert fetched["video"] == []
+    assert fetched["3d"] == []
+    assert fetched["audio"] == []
+    assert fetched["image"] == [
+        {"provider": "antigravity", "model": "antigravity-image", "label": "Antigravity Image"},
+        {"provider": "gemini", "model": "gemini-nano-banana-2.1", "label": "gemini / gemini-nano-banana-2.1"},
+        {"provider": "gemini", "model": "gemini-3.1-flash-image", "label": "gemini / gemini-3.1-flash-image"},
+    ]
+    # Google matches gemini/* image models, not antigravity
+    google_hits = [m["model"] for m in fetched["image"] if ohmygame_env.provider_matches_model("google", m["provider"], m["model"])]
+    assert google_hits == ["gemini-nano-banana-2.1", "gemini-3.1-flash-image"]
+
+
+

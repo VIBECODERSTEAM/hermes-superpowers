@@ -632,22 +632,33 @@ def _extract_list(data: Any, *keys: str) -> list[dict[str, Any]]:
 
 
 def extract_media_models(data: Any, category: str) -> list[dict[str, str]]:
-    """Normalize ``omg models <category> --json`` output into ``[{"provider": ..., "model": ..., "label": ...}]``."""
+    """Normalize ``omg models [category] [--all] --json`` output into ``[{"provider": ..., "model": ..., "label": ...}]``."""
+    cat = str(category or "").strip().lower()
     unwrapped = _unwrap_omg_data(data)
     raw_items: list[Any] = []
     if isinstance(unwrapped, list):
         raw_items = unwrapped
     elif isinstance(unwrapped, dict):
-        for key in (category, "models", "items", "list", "available"):
-            val = unwrapped.get(key)
-            if isinstance(val, list):
-                raw_items = val
-                break
-        if not raw_items:
-            for val in unwrapped.values():
-                if isinstance(val, list) and val:
+        # OhMyGame v1 envelope: result.data.media = [{"media": "image", "models": [...]}, ...]
+        media_groups = unwrapped.get("media")
+        if isinstance(media_groups, list):
+            for grp in media_groups:
+                if isinstance(grp, dict) and str(grp.get("media") or grp.get("category") or "").strip().lower() == cat:
+                    grp_models = grp.get("models")
+                    if isinstance(grp_models, list):
+                        raw_items = grp_models
+                    break
+        else:
+            for key in (cat, "models", "items", "list", "available"):
+                val = unwrapped.get(key)
+                if isinstance(val, list):
                     raw_items = val
                     break
+            if not raw_items:
+                for val in unwrapped.values():
+                    if isinstance(val, list) and val:
+                        raw_items = val
+                        break
     out: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for item in raw_items:
@@ -663,10 +674,22 @@ def extract_media_models(data: Any, category: str) -> list[dict[str, str]]:
             label = f"{prov} / {mod}" if prov else mod
         elif isinstance(item, dict):
             item_cat = str(item.get("media") or item.get("category") or item.get("type") or "").strip().lower()
-            if item_cat and item_cat != category:
+            if item_cat and item_cat != cat:
                 continue
-            prov = str(item.get("provider") or item.get("providerId") or item.get("vendor") or "").strip()
-            mod = str(item.get("model") or item.get("id") or item.get("name") or "").strip()
+            node = item.get("node") if isinstance(item.get("node"), dict) else {}
+            raw_name = str(item.get("name") or "").strip()
+            prov = str(
+                item.get("provider") or item.get("providerId") or item.get("vendor") or node.get("provider") or ""
+            ).strip()
+            mod = str(item.get("model") or item.get("id") or node.get("id") or "").strip()
+            if raw_name and "/" in raw_name:
+                name_prov, name_mod = (part.strip() for part in raw_name.split("/", 1))
+                if not prov:
+                    prov = name_prov
+                if not mod:
+                    mod = name_mod
+            elif not mod:
+                mod = raw_name
             if not mod:
                 continue
             display = str(item.get("label") or item.get("displayName") or "").strip()
@@ -718,8 +741,15 @@ def fetch_all_media_models(
     include_hidden: bool = True,
     fallback_models: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, str]]]:
-    """Fetch ``omg models <category> [--all] --json`` for image, video, 3d, and audio."""
+    """Fetch ``omg models [--all] --json`` (with per-category fallback) for image, video, 3d, and audio."""
     raw_fallback = fallback_models if isinstance(fallback_models, dict) else {}
+    if omg_bin:
+        all_args = ["models", "--all"] if include_hidden else ["models"]
+        all_res = run_omg_json(omg_bin, all_args, lan_address=lan_address)
+        if all_res.get("ok"):
+            unwrapped = _unwrap_omg_data(all_res.get("data"))
+            if isinstance(unwrapped, dict) and isinstance(unwrapped.get("media"), list):
+                return {cat: extract_media_models(all_res.get("data"), cat) for cat in MEDIA_CATEGORIES}
     out: dict[str, list[dict[str, str]]] = {}
     for cat in MEDIA_CATEGORIES:
         if omg_bin:
@@ -870,10 +900,16 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
             })
         probe["providers"] = normalized_provs
 
-    for cat in MEDIA_CATEGORIES:
-        mres = run_omg_json(omg_bin, ["models", cat], lan_address=lan_addr)
-        if mres.get("ok"):
-            probe["models"][cat] = _extract_list(mres.get("data"), "models", "items", cat)
+    mres_all = run_omg_json(omg_bin, ["models", "--all"], lan_address=lan_addr)
+    unwrapped_models = _unwrap_omg_data(mres_all.get("data")) if mres_all.get("ok") else None
+    if isinstance(unwrapped_models, dict) and isinstance(unwrapped_models.get("media"), list):
+        for cat in MEDIA_CATEGORIES:
+            probe["models"][cat] = extract_media_models(mres_all.get("data"), cat)
+    else:
+        for cat in MEDIA_CATEGORIES:
+            mres = run_omg_json(omg_bin, ["models", cat], lan_address=lan_addr)
+            if mres.get("ok"):
+                probe["models"][cat] = extract_media_models(mres.get("data"), cat)
 
     plug = run_omg_json(omg_bin, ["plugin", "list"], lan_address=lan_addr)
     if plug.get("ok"):
