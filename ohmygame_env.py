@@ -224,11 +224,12 @@ def format_serve_instructions(
     parts = host.split(".")
     subnet = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24" if len(parts) == 4 and all(x.isdigit() for x in parts) else "<lan-subnet>/24"
     return [
-        f"  1) Allow LAN port {port} in ufw (run with admin rights in another SSH terminal):",
+        "  Open a second SSH window and run these commands there:",
+        f"  a) Allow LAN port {port} in ufw (run with admin rights):",
         f"     ufw allow from {subnet} to any port {port} proto tcp comment 'OhMyGame LAN'",
-        "  2) Stop any auto-started random-port engine:",
+        "  b) Stop any auto-started random-port engine:",
         "     omg stop",
-        f"  3) Start OhMyGame on fixed port {port} (idle-timeout {idle_timeout}):",
+        f"  c) Start OhMyGame on fixed port {port} (idle-timeout {idle_timeout}):",
         f"     OMG_LAN_ADDRESS={host} OMG_NO_BROWSER=1 omg serve --port {port} --idle-timeout {idle_timeout}",
     ]
 

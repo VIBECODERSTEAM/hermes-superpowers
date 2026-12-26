@@ -661,6 +661,7 @@ def _run_ohmygame_setup_interactive(
                     idle_timeout=ohmygame_env.DEFAULT_IDLE_TIMEOUT,
                 ):
                     say(inst)
+                say("\n  Actions in this window:")
                 say("  1) Check port again")
                 say("  2) Skip pairing for now and continue setup")
                 pchoice = _safe_ask(ask, "  Select option [1/2]: ").strip() or "1"
