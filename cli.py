@@ -1412,28 +1412,92 @@ def _run_ohmygame_setup_interactive(
     new_programs: dict[str, str] = {}
     for pname in omg["plugins"]:
         pl_low = pname.lower()
+        cur_prog = str(omg["plugin_programs"].get(pname) or "").strip()
+
+        def _find_plugin_bin(plugin_key: str) -> str:
+            for cand in _plugin_bin_aliases.get(plugin_key, (plugin_key,)):
+                hit = shutil.which(cand)
+                if hit:
+                    return hit
+            return ""
+
+        # Step 1: Ensure the engine/tool binary is installed BEFORE installing its OhMyGame plugin.
+        found_bin = cur_prog if (cur_prog and Path(cur_prog).expanduser().is_file()) else _find_plugin_bin(pl_low)
+        if not found_bin and use_menu and _hermes.has_menu():
+            install_hint = ohmygame_env.format_plugin_install_instructions(pname)
+            while not found_bin:
+                widx = _hermes.menu(
+                    f"'{pname}' is not installed on this machine yet",
+                    [
+                        f"Check again (after installing '{pname}' in second SSH window)",
+                        f"Skip '{pname}' plugin for now",
+                    ],
+                    default=0,
+                    footer=(
+                        f"{install_hint}\n"
+                        f"The OhMyGame '{pname}' plugin will only be installed after '{pname}' itself is detected."
+                    ),
+                )
+                if widx != 0:
+                    break
+                found_bin = _find_plugin_bin(pl_low)
+
+        if found_bin:
+            new_programs[pname] = found_bin
+            say(f"  [OK]   Detected '{pname}' binary: {found_bin}")
+        else:
+            say(
+                f"  [INFO] '{pname}' binary not found — skipping `omg plugin add {pname}` until '{pname}' is installed."
+            )
+            say(f"         {ohmygame_env.format_plugin_install_instructions(pname)}")
+            continue
+
+        # Step 2: Engine binary is present — now install/enable the OhMyGame plugin if needed.
         lp = live_plugins_map.get(pl_low)
         if lp and lp.get("enabled", True):
             say(f"  [OK]   OhMyGame plugin '{pname}' is installed and enabled.")
         elif lp:
-            say(f"  [WARN] OhMyGame plugin '{pname}' is installed but disabled — run: omg plugin enable {pname} --json")
+            do_enable = False
+            if use_menu and _hermes.has_menu():
+                eidx = _hermes.menu(
+                    f"OhMyGame plugin '{pname}' is installed but disabled",
+                    [f"Enable '{pname}' now (runs `omg plugin enable {pname}`)", "Skip for now"],
+                    default=0,
+                    footer=(
+                        f"Setting: Enable OhMyGame '{pname}' plugin.\n"
+                        f"Effect: Connects the detected '{pname}' binary to OhMyGame."
+                    ),
+                )
+                do_enable = (eidx == 0)
+            if do_enable and omg_bin_live:
+                eres = ohmygame_env.enable_plugin(omg_bin_live, pname)
+                if eres.get("ok"):
+                    say(f"  [OK]   Enabled OhMyGame plugin '{pname}'.")
+                else:
+                    say(f"  [WARN] Could not enable OhMyGame plugin '{pname}': {eres.get('error')}")
+            else:
+                say(f"  [WARN] OhMyGame plugin '{pname}' is installed but disabled — run: omg plugin enable {pname} --json")
         elif omg_bin_live:
-            say(f"  [INFO] OhMyGame plugin '{pname}' not installed yet — run in SSH: omg plugin add {pname}")
-        cur_prog = str(omg["plugin_programs"].get(pname) or "").strip()
-        found_bin = ""
-        for cand in _plugin_bin_aliases.get(pl_low, (pname,)):
-            hit = shutil.which(cand)
-            if hit:
-                found_bin = hit
-                break
-        if cur_prog:
-            new_programs[pname] = cur_prog
-            say(f"  [OK]   Using saved binary path for '{pname}': {cur_prog}")
-        elif found_bin:
-            new_programs[pname] = found_bin
-            say(f"  [OK]   Detected '{pname}' binary: {found_bin}")
-        else:
-            say(f"  [INFO] '{pname}' binary not found on PATH — install '{pname}' via SSH if needed, then re-run setup.")
+            do_install = False
+            if use_menu and _hermes.has_menu():
+                iidx = _hermes.menu(
+                    f"Install OhMyGame plugin '{pname}'?",
+                    [f"Install '{pname}' now (runs `omg plugin add {pname}`)", "Skip for now"],
+                    default=0,
+                    footer=(
+                        f"Setting: Install OhMyGame '{pname}' plugin.\n"
+                        f"Effect: Adds '{pname}' integration into OhMyGame now that '{found_bin}' is detected."
+                    ),
+                )
+                do_install = (iidx == 0)
+            if do_install:
+                ires = ohmygame_env.install_plugin(omg_bin_live, pname)
+                if ires.get("ok"):
+                    say(f"  [OK]   Installed OhMyGame plugin '{pname}'.")
+                else:
+                    say(f"  [WARN] Could not install OhMyGame plugin '{pname}': {ires.get('error')}")
+            else:
+                say(f"  [INFO] OhMyGame plugin '{pname}' not installed yet — run in SSH: omg plugin add {pname}")
     omg["plugin_programs"] = new_programs
 
     return omg

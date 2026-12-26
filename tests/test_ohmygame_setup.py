@@ -1349,7 +1349,8 @@ def test_ohmygame_setup_uses_dedicated_pages_and_shared_provider_footer_when_use
     # 8) Stage 2D Default 3D -> pick index 0 (None/unset)
     # 9) Stage 2D Default Audio -> pick index 0 (None/unset)
     # 10) Stage 2D Default Language -> pick index 0 (gemini-2.5-flash or chat)
-    menu_returns = iter([1, 0, 0, 2, 2, 0, 0, 0, 0, 0])
+    # 11) Stage 2E godot binary missing -> pick index 1 ("Skip 'godot' plugin for now")
+    menu_returns = iter([1, 0, 0, 2, 2, 0, 0, 0, 0, 0, 1])
 
     def _fake_menu(title, labels, default=0, search=None, footer=None):
         menu_calls.append((title, footer))
@@ -1433,6 +1434,89 @@ def test_checkbox_menu_space_returns_keep_sentinel_and_supports_multi_select(mon
     out = _hermes.checkbox_menu("Models", ["m1", "m2", "m3"], [], footer="summary")
     assert out == [0, 2]
     assert captured["res"] == [0, 2]
+
+
+def test_stage_2e_waits_for_godot_binary_before_installing_omg_plugin(
+    fake_hermes_env, monkeypatch, tmp_path
+):
+    import _hermes
+    import cli
+    import ohmygame_env
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+    monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: True)
+    monkeypatch.setattr(_hermes, "has_menu", lambda: True)
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": True,
+            "cli_path": "/usr/local/bin/omg",
+            "cli_version": "0.0.0-beta.6.3",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "shell_path_setting": str(fake_bash),
+            "shell_path_setting_source": str(tmp_path / ".pi" / "agent" / "settings.json"),
+            "shell_path_setting_valid": True,
+            "engine_running": True,
+            "engine_port": 35847,
+            "devices": [{"name": "pc"}],
+            "providers": [],
+            "models": {"image": [], "video": [], "3d": [], "audio": []},
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+    monkeypatch.setattr(ohmygame_env, "run_omg_json", lambda _b, _a, **_kw: {"ok": False})
+
+    # First check: godot missing; after user clicks "Check again": godot4 appears!
+    which_calls = {"n": 0}
+
+    def _fake_which(name):
+        if name == "godot4":
+            which_calls["n"] += 1
+            return "/usr/bin/godot4" if which_calls["n"] >= 2 else None
+        return None
+
+    monkeypatch.setattr(cli.shutil, "which", _fake_which)
+
+    installed: list[str] = []
+    monkeypatch.setattr(
+        ohmygame_env,
+        "install_plugin",
+        lambda _bin, pname: (
+            assert_godot_found(which_calls["n"]) or installed.append(pname) or {"ok": True, "plugin": pname}
+        ),
+    )
+
+    def assert_godot_found(n):
+        assert n >= 2, "Must not install OhMyGame plugin before godot binary is detected!"
+        return False
+
+    monkeypatch.setattr(_hermes, "text_prompt", lambda _t, default="", footer=None: "hermes-lan.local")
+    monkeypatch.setattr(_hermes, "checkbox_menu", lambda _t, _l, sel=(), search=None, footer=None: [0])  # godot
+    # Menus: 2A(0), 2B pair(0), 2C done(1), 2D img/vid/3d/aud/lang(0),
+    # 2E wait godot -> Check again (0), 2E install omg plugin godot -> Install now (0)
+    menu_titles: list[tuple[str, str | None]] = []
+    menu_returns = iter([0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+
+    def _fake_menu(title, labels, default=0, search=None, footer=None):
+        menu_titles.append((title, footer))
+        return next(menu_returns)
+
+    monkeypatch.setattr(_hermes, "menu", _fake_menu)
+
+    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": "", say=lambda _s: None, use_menu=True)
+    assert res["plugin_programs"]["godot"] == "/usr/bin/godot4"
+    assert installed == ["godot"]
+    assert any("not installed on this machine yet" in t for t, _f in menu_titles)
+    wait_footer = next(f for t, f in menu_titles if "not installed on this machine yet" in t)
+    assert "https://godotengine.org/download/linux/" in (wait_footer or "")
+    assert "Install OhMyGame plugin 'godot'?" in [t for t, _f in menu_titles]
+
 
 
 

@@ -609,6 +609,87 @@ def set_omg_config_value(
     return {"ok": True, "key": k, "value": v}
 
 
+_PLUGIN_INSTALL_HINTS: dict[str, str] = {
+    "godot": "Install Godot 4 from https://godotengine.org/download/linux/ (or with admin rights: apt-get install -y godot4).",
+    "blender": "Install Blender from https://www.blender.org/download/ (or with admin rights: apt-get install -y blender).",
+    "aseprite": "Install Aseprite from https://www.aseprite.org/ (or with admin rights: apt-get install -y aseprite).",
+    "tiled": "Install Tiled from https://www.mapeditor.org/ (or with admin rights: apt-get install -y tiled).",
+    "unity": "Install Unity Hub & Editor from https://unity.com/download.",
+    "unreal": "Install Unreal Engine from https://www.unrealengine.com/.",
+    "cocos": "Install Cocos Creator from https://www.cocos.com/en/creator.",
+}
+
+
+def format_plugin_install_instructions(plugin_name: str) -> str:
+    """Return user-facing install guidance for an engine/tool binary (no elevated commands executed)."""
+    pname = str(plugin_name or "").strip().lower()
+    hint = _PLUGIN_INSTALL_HINTS.get(
+        pname,
+        f"Install '{pname}' on this machine and ensure its binary is on PATH.",
+    )
+    return f"Open a second SSH session to install '{pname}': {hint}"
+
+
+def install_plugin(
+    omg_bin: str,
+    plugin_name: str,
+    *,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Install an OhMyGame plugin via ``omg plugin add <plugin_name>`` (no elevated privileges required)."""
+    name = str(plugin_name or "").strip()
+    if not name:
+        return {"ok": False, "error": "Plugin name is required."}
+    try:
+        proc = subprocess.run(
+            [omg_bin, "plugin", "add", name],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg plugin add {name} timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:240]}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240]}
+    return {"ok": True, "plugin": name}
+
+
+def enable_plugin(
+    omg_bin: str,
+    plugin_name: str,
+    *,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Enable an already-installed OhMyGame plugin via ``omg plugin enable <plugin_name>``."""
+    name = str(plugin_name or "").strip()
+    if not name:
+        return {"ok": False, "error": "Plugin name is required."}
+    try:
+        proc = subprocess.run(
+            [omg_bin, "plugin", "enable", name],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg plugin enable {name} timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:240]}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240]}
+    return {"ok": True, "plugin": name}
+
+
 def _unwrap_omg_data(data: Any) -> Any:
     """Unwrap OhMyGame v1 envelope ``{"ok": true, "result": {"data": ..., "text": ...}}``."""
     if isinstance(data, dict) and isinstance(data.get("result"), dict):
