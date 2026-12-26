@@ -649,7 +649,9 @@ def _prompt_model_table_picker(
             return {"provider": cur_prov, "model": cur_mod} if cur_mod else {"provider": "", "model": ""}
         picked_val = menu_vals[idx]
         if picked_val == "__manual__":
-            return _prompt_ohmygame_model_slot(title, current, allow_chat=allow_chat, ask=ask)
+            return _prompt_ohmygame_model_slot(
+                title, current, allow_chat=allow_chat, use_menu=True, footer=footer, ask=ask
+            )
         return dict(picked_val)
 
     say(f"\n  {title} [current: {cur_desc}]:")
@@ -685,13 +687,25 @@ def _prompt_ohmygame_model_slot(
     current: dict[str, str],
     *,
     allow_chat: bool = False,
+    use_menu: bool = False,
+    footer: str | None = None,
     ask: Callable[[str], str],
 ) -> dict[str, str]:
     cur_str = f"{current['provider']}/{current['model']}" if (current.get("provider") and current.get("model")) else (
         "pick in chat" if allow_chat else "none"
     )
-    hint = "PROVIDER/MODEL, 'chat' to pick in chat" if allow_chat else "PROVIDER/MODEL, 'none' to clear"
-    raw = _safe_ask(ask, f"{label} ({hint}) [{cur_str}]: ").strip()
+    if use_menu and _hermes.has_menu():
+        entered = _hermes.text_prompt(
+            f"{label} (PROVIDER/MODEL)",
+            default=f"{current['provider']}/{current['model']}" if (current.get("provider") and current.get("model")) else "",
+            footer=footer or "Enter PROVIDER/MODEL, or leave blank to keep current value.",
+        )
+        if entered is None:
+            return dict(current) if (current.get("provider") and current.get("model")) else {"provider": "", "model": ""}
+        raw = entered.strip()
+    else:
+        hint = "PROVIDER/MODEL, 'chat' to pick in chat" if allow_chat else "PROVIDER/MODEL, 'none' to clear"
+        raw = _safe_ask(ask, f"{label} ({hint}) [{cur_str}]: ").strip()
     if not raw:
         return dict(current) if (current.get("provider") and current.get("model")) else {"provider": "", "model": ""}
     return _parse_ohmygame_model_slot(raw, allow_chat=allow_chat)
@@ -819,11 +833,22 @@ def _run_ohmygame_setup_interactive(
 
     # Stage 2B: Trusted-LAN pairing (port auto-detected from OhMyGame; default 35847)
     lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()
-    omg["lan_address"] = _prompt_str(
-        "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
-        lan_default,
-        ask,
-    )
+    if use_menu and _hermes.has_menu():
+        lan_entered = _hermes.text_prompt(
+            "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
+            default=lan_default,
+            footer=(
+                "Setting: Trusted-LAN Address (OMG_LAN_ADDRESS).\n"
+                "Effect: Used to build the OhMyGame browser URL and LAN pairing link on your local network."
+            ),
+        )
+        omg["lan_address"] = lan_default if lan_entered is None else (lan_entered or lan_default)
+    else:
+        omg["lan_address"] = _prompt_str(
+            "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
+            lan_default,
+            ask,
+        )
     omg["browser_port"] = int(omg["browser_port"] or probe.get("engine_port") or ohmygame_env.DEFAULT_BROWSER_PORT)
 
     dev_count = len(probe.get("devices") or [])
@@ -859,11 +884,35 @@ def _run_ohmygame_setup_interactive(
             port_ready = False
 
         if dev_count:
-            say(f"  [OK] Paired LAN devices: {dev_count}")
-            want_pair = _prompt_bool("  Create a new LAN pairing link now?", False, ask)
+            if use_menu and _hermes.has_menu():
+                pidx = _hermes.menu(
+                    f"LAN Browser Pairing ({dev_count} device(s) paired)",
+                    ["Keep existing paired devices", "Create a new LAN pairing link"],
+                    default=0,
+                    footer=(
+                        "Setting: OhMyGame LAN Browser Pairing.\n"
+                        "Effect: Pairs your PC browser to the OhMyGame web UI over trusted LAN HTTP."
+                    ),
+                )
+                want_pair = (pidx == 1)
+            else:
+                say(f"  [OK] Paired LAN devices: {dev_count}")
+                want_pair = _prompt_bool("  Create a new LAN pairing link now?", False, ask)
         elif port_ready:
-            say("  [INFO] No paired LAN devices yet.")
-            want_pair = _prompt_bool("  Pair a browser device on your LAN now (runs `omg device pair`)?", True, ask)
+            if use_menu and _hermes.has_menu():
+                pidx = _hermes.menu(
+                    "LAN Browser Pairing (no devices paired yet)",
+                    ["Pair a browser device on LAN now (runs `omg device pair`)", "Skip pairing for now"],
+                    default=0,
+                    footer=(
+                        "Setting: OhMyGame LAN Browser Pairing.\n"
+                        "Effect: Generates a 5-minute LAN pairing link to open OhMyGame in your browser."
+                    ),
+                )
+                want_pair = (pidx == 0)
+            else:
+                say("  [INFO] No paired LAN devices yet.")
+                want_pair = _prompt_bool("  Pair a browser device on your LAN now (runs `omg device pair`)?", True, ask)
         else:
             want_pair = False
 
@@ -1154,7 +1203,15 @@ def _run_ohmygame_setup_interactive(
         else:
             refreshed_auth = False
             if auth_choice == "1":
-                secret = _safe_ask(ask, f"    API key for {pid}: ").strip()
+                if use_menu and _hermes.has_menu():
+                    entered_key = _hermes.text_prompt(
+                        f"API key for {pid}",
+                        default="",
+                        footer=_OMG_PROVIDERS_FOOTER,
+                    )
+                    secret = (entered_key or "").strip()
+                else:
+                    secret = _safe_ask(ask, f"    API key for {pid}: ").strip()
                 if secret and omg_bin_live:
                     kres = ohmygame_env.set_provider_key(omg_bin_live, pid, secret)
                     if kres.get("ok"):

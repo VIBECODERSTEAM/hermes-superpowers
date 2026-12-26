@@ -703,8 +703,11 @@ def checkbox_menu(
         "_draw_radio_item",
         "_search_hint",
         "_addnstr",
+        "_KEEP",
         "NAV_SELECT",
         "NAV_TOGGLE",
+        "NAV_CANCEL",
+        "NAV_INTERRUPT",
     )
     if not all(hasattr(curses_ui, attr) for attr in required):
         return None
@@ -767,6 +770,8 @@ def checkbox_menu(
                 curses_ui._addnstr(stdscr, y, 2, line, max_x - 3, curses.A_DIM)
 
     def _on_action(action, cursor):
+        if action in (curses_ui.NAV_CANCEL, curses_ui.NAV_INTERRUPT):
+            return None
         if action == curses_ui.NAV_TOGGLE:
             if cursor == all_idx:
                 selected.update(range(n))
@@ -777,16 +782,16 @@ def checkbox_menu(
                     selected.remove(cursor)
                 else:
                     selected.add(cursor)
-            return None
+            return curses_ui._KEEP
         if action == curses_ui.NAV_SELECT:
             if cursor == all_idx:
                 selected.update(range(n))
-                return None
+                return curses_ui._KEEP
             if cursor == none_idx:
                 selected.clear()
-                return None
+                return curses_ui._KEEP
             return sorted(selected)
-        return None
+        return curses_ui._KEEP
 
     reserve_rows = min(8, len(raw_lines) + 3) if raw_lines else 2
     result = curses_ui._run_curses_menu(
@@ -811,6 +816,101 @@ def checkbox_menu(
     if result is None:
         return None
     return sorted({int(i) for i in result if 0 <= int(i) < n})
+
+
+def text_prompt(
+    title: str,
+    default: str = "",
+    footer: str | None = None,
+) -> str | None:
+    """Dedicated curses single-line visible text input page with bottom summary footer.
+
+    Returns the entered string (stripped), or ``None`` if cancelled (ESC / Ctrl+C / non-TTY).
+    """
+    import sys
+    import textwrap
+
+    if not sys.stdin.isatty():
+        return None
+    try:
+        import curses
+        from hermes_cli import curses_ui
+    except Exception:
+        return None
+
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+    footer_text = (footer or "").strip()
+    raw_lines = [line.strip() for line in footer_text.splitlines() if line.strip()]
+    buf = list(str(default or ""))
+    result_holder: list[str | None] = [None]
+
+    def _draw(stdscr):
+        curses.curs_set(1)
+        try:
+            curses_ui._init_colors(curses, True)
+        except Exception:
+            pass
+        while True:
+            stdscr.clear()
+            max_y, max_x = stdscr.getmaxyx()
+            title_attr = curses.A_BOLD
+            curses_ui._addnstr(stdscr, 0, 2, title, max(1, max_x - 3), title_attr)
+            curses_ui._addnstr(stdscr, 1, 2, "Type value • ENTER confirm • CTRL+U clear • ESC cancel", max(1, max_x - 3), curses.A_DIM)
+            text = "".join(buf)
+            prompt_prefix = "> "
+            avail = max(1, max_x - 4 - len(prompt_prefix))
+            visible_text = text[-avail:] if len(text) > avail else text
+            curses_ui._addnstr(stdscr, 3, 2, f"{prompt_prefix}{visible_text}", max(1, max_x - 3), curses.A_NORMAL)
+            if raw_lines:
+                width = max(20, max_x - 4)
+                wrapped: list[str] = []
+                for line in raw_lines:
+                    wrapped.extend(textwrap.wrap(line, width=width) or [""])
+                max_footer = max(0, max_y - 6)
+                vis_footer = wrapped[:max_footer]
+                start_y = max(5, max_y - len(vis_footer) - 1)
+                for offset, line in enumerate(vis_footer):
+                    y = start_y + offset
+                    if y < max_y - 1:
+                        curses_ui._addnstr(stdscr, y, 2, line, max(1, max_x - 3), curses.A_DIM)
+            try:
+                stdscr.move(3, min(max_x - 1, 2 + len(prompt_prefix) + len(visible_text)))
+            except curses.error:
+                pass
+            stdscr.refresh()
+            ch = stdscr.getch()
+            if ch == 27:  # ESC
+                result_holder[0] = None
+                return
+            if ch in (curses.KEY_ENTER, 10, 13):
+                result_holder[0] = "".join(buf).strip()
+                return
+            if ch in (curses.KEY_BACKSPACE, 127, 8):
+                if buf:
+                    buf.pop()
+            elif ch == 21:  # Ctrl+U
+                buf.clear()
+            elif ch == 3:  # Ctrl+C
+                result_holder[0] = None
+                return
+            elif 32 <= ch < 127:
+                buf.append(chr(ch))
+
+    try:
+        curses.wrapper(_draw)
+    except (KeyboardInterrupt, curses.error):
+        return None
+    finally:
+        try:
+            curses_ui.flush_stdin()
+            sys.stdout.flush()
+        except Exception:
+            pass
+    return result_holder[0]
 
 
 def explicit_cli_profile() -> str | None:

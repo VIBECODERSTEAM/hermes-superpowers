@@ -1340,15 +1340,16 @@ def test_ohmygame_setup_uses_dedicated_pages_and_shared_provider_footer_when_use
     checkbox_calls: list[tuple[str, str | None]] = []
     # Menu order:
     # 1) Stage 2A classification -> pick index 1 ("designed")
-    # 2) Stage 2C providers list -> pick index 0 ("google")
-    # 3) Stage 2C google auth -> pick index 2 ("Keep existing auth")
-    # 4) Stage 2C providers list -> pick last ("Done with providers")
-    # 5) Stage 2D Default Image -> pick index 0 (gemini-nano-banana-3)
-    # 6) Stage 2D Default Video -> pick index 0 (None/unset)
-    # 7) Stage 2D Default 3D -> pick index 0 (None/unset)
-    # 8) Stage 2D Default Audio -> pick index 0 (None/unset)
-    # 9) Stage 2D Default Language -> pick index 0 (gemini-2.5-flash or chat)
-    menu_returns = iter([1, 0, 2, 2, 0, 0, 0, 0, 0])
+    # 2) Stage 2B LAN pairing -> pick index 0 ("Keep existing paired devices")
+    # 3) Stage 2C providers list -> pick index 0 ("google")
+    # 4) Stage 2C google auth -> pick index 2 ("Keep existing auth")
+    # 5) Stage 2C providers list -> pick last ("Done with providers")
+    # 6) Stage 2D Default Image -> pick index 0 (gemini-nano-banana-3)
+    # 7) Stage 2D Default Video -> pick index 0 (None/unset)
+    # 8) Stage 2D Default 3D -> pick index 0 (None/unset)
+    # 9) Stage 2D Default Audio -> pick index 0 (None/unset)
+    # 10) Stage 2D Default Language -> pick index 0 (gemini-2.5-flash or chat)
+    menu_returns = iter([1, 0, 0, 2, 2, 0, 0, 0, 0, 0])
 
     def _fake_menu(title, labels, default=0, search=None, footer=None):
         menu_calls.append((title, footer))
@@ -1363,12 +1364,19 @@ def test_ohmygame_setup_uses_dedicated_pages_and_shared_provider_footer_when_use
         checkbox_calls.append((title, footer))
         return next(cb_returns)
 
+    text_calls: list[tuple[str, str | None]] = []
+
+    def _fake_text(title, default="", footer=None):
+        text_calls.append((title, footer))
+        return "hermes-lan.local"
+
     monkeypatch.setattr(_hermes, "menu", _fake_menu)
     monkeypatch.setattr(_hermes, "checkbox_menu", _fake_cb)
+    monkeypatch.setattr(_hermes, "text_prompt", _fake_text)
 
-    answers = iter(["hermes-lan.local", "n"])
-    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": next(answers), say=lambda _s: None, use_menu=True)
+    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": "", say=lambda _s: None, use_menu=True)
     assert res["default_classification"] == "designed"
+    assert res["lan_address"] == "hermes-lan.local"
     assert res["providers"]["google"]["enabled_models"] == ["gemini-nano-banana-3"]
     assert res["defaults"]["image"] == {"provider": "gemini", "model": "gemini-nano-banana-3"}
     assert res["plugins"] == ["godot"]
@@ -1376,12 +1384,56 @@ def test_ohmygame_setup_uses_dedicated_pages_and_shared_provider_footer_when_use
     # Every dedicated page carries a summary footer
     assert all(footer and footer.strip() for _t, footer in menu_calls)
     assert all(footer and footer.strip() for _t, footer in checkbox_calls)
+    assert all(footer and footer.strip() for _t, footer in text_calls)
 
     # Provider list, provider auth, and model selection share the exact same footer
-    prov_footer = menu_calls[1][1]
-    assert menu_calls[2][1] == prov_footer
+    prov_footer = menu_calls[2][1]
+    assert menu_calls[3][1] == prov_footer
     assert checkbox_calls[0][1] == prov_footer
     assert prov_footer == cli._OMG_PROVIDERS_FOOTER
+
+
+def test_checkbox_menu_space_returns_keep_sentinel_and_supports_multi_select(monkeypatch):
+    import sys
+    import types
+    import _hermes
+
+    keep = object()
+    fake_curses_ui = types.ModuleType("hermes_cli.curses_ui")
+    fake_curses_ui._KEEP = keep
+    fake_curses_ui.NAV_SELECT = "select"
+    fake_curses_ui.NAV_TOGGLE = "toggle"
+    fake_curses_ui.NAV_CANCEL = "cancel"
+    fake_curses_ui.NAV_INTERRUPT = "interrupt"
+    fake_curses_ui._draw_title_and_hint = lambda *a, **k: None
+    fake_curses_ui._draw_plain_row = lambda *a, **k: None
+    fake_curses_ui._draw_radio_item = lambda *a, **k: None
+    fake_curses_ui._search_hint = lambda *a, **k: ""
+    fake_curses_ui._addnstr = lambda *a, **k: None
+    fake_curses_ui.flush_stdin = lambda: None
+
+    captured: dict[str, object] = {}
+
+    def _fake_run_curses_menu(**kwargs):
+        on_action = kwargs["on_action"]
+        # Toggle index 0 and index 2 with SPACE -> MUST return _KEEP (never exit early!)
+        assert on_action("toggle", 0) is keep
+        assert on_action("toggle", 2) is keep
+        # Confirm with ENTER -> returns [0, 2]
+        res = on_action("select", 2)
+        captured["res"] = res
+        return res
+
+    fake_curses_ui._run_curses_menu = _fake_run_curses_menu
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_pkg.curses_ui = fake_curses_ui
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.curses_ui", fake_curses_ui)
+
+    out = _hermes.checkbox_menu("Models", ["m1", "m2", "m3"], [], footer="summary")
+    assert out == [0, 2]
+    assert captured["res"] == [0, 2]
+
 
 
 
