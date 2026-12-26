@@ -253,6 +253,7 @@ def run_omg_json(
     try:
         proc = subprocess.run(
             argv,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -295,6 +296,7 @@ def set_provider_key(
     try:
         proc = subprocess.run(
             [omg_bin, "provider", "key", prov, secret],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -402,6 +404,7 @@ def set_provider_url(
     try:
         proc = subprocess.run(
             [omg_bin, "provider", "url", prov, str(url or "").strip()],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -512,6 +515,7 @@ def add_custom_provider(
     try:
         proc = subprocess.run(
             argv,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -542,6 +546,7 @@ def get_omg_config_defaults(
     try:
         proc = subprocess.run(
             [omg_bin, "config", "list"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -586,6 +591,7 @@ def set_omg_config_value(
     try:
         proc = subprocess.run(
             [omg_bin, "config", "set", k, v],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -644,6 +650,7 @@ def _probe_version(omg_bin: str) -> str:
     try:
         proc = subprocess.run(
             [omg_bin, "--version"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=5.0,
