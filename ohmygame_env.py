@@ -631,6 +631,55 @@ def _extract_list(data: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
+def extract_media_models(data: Any, category: str) -> list[dict[str, str]]:
+    """Normalize ``omg models <category> --json`` output into ``[{"provider": ..., "model": ..., "label": ...}]``."""
+    unwrapped = _unwrap_omg_data(data)
+    raw_items: list[Any] = []
+    if isinstance(unwrapped, list):
+        raw_items = unwrapped
+    elif isinstance(unwrapped, dict):
+        for key in (category, "models", "items", "list", "available"):
+            val = unwrapped.get(key)
+            if isinstance(val, list):
+                raw_items = val
+                break
+        if not raw_items:
+            for val in unwrapped.values():
+                if isinstance(val, list) and val:
+                    raw_items = val
+                    break
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_items:
+        if isinstance(item, str):
+            raw_s = item.strip()
+            if not raw_s:
+                continue
+            if "/" in raw_s:
+                prov, mod = raw_s.split("/", 1)
+                prov, mod = prov.strip(), mod.strip()
+            else:
+                prov, mod = "", raw_s
+            label = f"{prov} / {mod}" if prov else mod
+        elif isinstance(item, dict):
+            item_cat = str(item.get("media") or item.get("category") or item.get("type") or "").strip().lower()
+            if item_cat and item_cat != category:
+                continue
+            prov = str(item.get("provider") or item.get("providerId") or item.get("vendor") or "").strip()
+            mod = str(item.get("model") or item.get("id") or item.get("name") or "").strip()
+            if not mod:
+                continue
+            display = str(item.get("label") or item.get("displayName") or "").strip()
+            label = display or (f"{prov} / {mod}" if prov else mod)
+        else:
+            continue
+        key = (prov, mod)
+        if key not in seen:
+            seen.add(key)
+            out.append({"provider": prov, "model": mod, "label": label})
+    return out
+
+
 def _extract_provider_id(item: dict[str, Any]) -> str:
     return str(item.get("id") or item.get("slug") or item.get("provider") or item.get("name") or "").strip()
 

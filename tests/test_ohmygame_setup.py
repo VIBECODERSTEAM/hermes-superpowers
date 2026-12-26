@@ -963,6 +963,45 @@ def test_prompt_model_checkboxes_supports_all_none_and_ranges():
     assert "[x]  1) m1" in joined
 
 
+def test_extract_media_models_and_table_picker(monkeypatch):
+    import cli
+    import ohmygame_env
+
+    # Dict keyed by category inside result.data
+    raw = {
+        "ok": True,
+        "result": {
+            "data": {
+                "image": [
+                    {"provider": "google", "id": "gemini-nano-banana-2.1"},
+                    "openai/gpt-image-1",
+                ],
+                "video": [{"provider": "fal", "id": "kling-v2"}],
+            }
+        },
+    }
+    imgs = ohmygame_env.extract_media_models(raw, "image")
+    assert imgs == [
+        {"provider": "google", "model": "gemini-nano-banana-2.1", "label": "google / gemini-nano-banana-2.1"},
+        {"provider": "openai", "model": "gpt-image-1", "label": "openai / gpt-image-1"},
+    ]
+
+    # Pick row 1 from numbered table without typing provider/model
+    spoken: list[str] = []
+    ans = iter(["1"])
+    picked = cli._prompt_model_table_picker(
+        "Default Image model",
+        imgs,
+        {"provider": "", "model": ""},
+        ask=lambda _p="": next(ans),
+        say=spoken.append,
+    )
+    assert picked == {"provider": "google", "model": "gemini-nano-banana-2.1"}
+    out = "\n".join(spoken)
+    assert "1) google / gemini-nano-banana-2.1" in out
+    assert "2) openai / gpt-image-1" in out
+
+
 def test_ohmygame_provider_fetch_add_config_and_doctor_port_mismatch(monkeypatch, tmp_path):
     import ohmygame_env
 

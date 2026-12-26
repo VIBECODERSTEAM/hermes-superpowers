@@ -566,6 +566,50 @@ def _prompt_model_checkboxes(
     return [m for m in ordered if m in selected]
 
 
+def _prompt_model_table_picker(
+    title: str,
+    options: list[dict[str, str]],
+    current: dict[str, str],
+    *,
+    allow_chat: bool = False,
+    ask: Callable[[str], str],
+    say: Callable[[str], Any],
+) -> dict[str, str]:
+    """Select one ``provider/model`` from a numbered table (or 'm' manual, '0'/Enter none/chat)."""
+    cur_prov = str(current.get("provider") or "").strip()
+    cur_mod = str(current.get("model") or "").strip()
+    cur_desc = f"{cur_prov}/{cur_mod}" if (cur_prov and cur_mod) else (
+        cur_mod or ("pick in chat" if allow_chat else "none")
+    )
+    none_label = "Pick in OhMyGame chat session (default)" if allow_chat else "None / unset"
+    say(f"\n  {title} [current: {cur_desc}]:")
+    if options:
+        for idx, opt in enumerate(options, 1):
+            mark = "*" if (opt.get("provider") == cur_prov and opt.get("model") == cur_mod and cur_mod) else " "
+            say(f"    {mark}{idx:2d}) {opt.get('label') or opt.get('model')}")
+    else:
+        say("    (no models discovered for this category yet)")
+    say("      m) Enter PROVIDER/MODEL manually")
+    say(f"      0) {none_label}")
+    raw = _safe_ask(ask, "  Select option [Enter=keep current]: ").strip()
+    if not raw:
+        return {"provider": cur_prov, "model": cur_mod} if cur_mod else {"provider": "", "model": ""}
+    low = raw.lower()
+    if low in {"0", "none", "unset", "-", "clear"} or (allow_chat and low in {"chat", "pick"}):
+        return {"provider": "", "model": ""}
+    if low == "m":
+        return _prompt_ohmygame_model_slot(title, current, allow_chat=allow_chat, ask=ask)
+    if raw.isdigit():
+        idx = int(raw)
+        if 1 <= idx <= len(options):
+            picked = options[idx - 1]
+            return {"provider": str(picked.get("provider") or ""), "model": str(picked.get("model") or "")}
+    # Fall back gracefully if a user or test types PROVIDER/MODEL directly
+    if "/" in raw:
+        return _parse_ohmygame_model_slot(raw, allow_chat=allow_chat)
+    return {"provider": cur_prov, "model": cur_mod} if cur_mod else {"provider": "", "model": ""}
+
+
 def _prompt_ohmygame_model_slot(
     label: str,
     current: dict[str, str],
@@ -978,30 +1022,31 @@ def _run_ohmygame_setup_interactive(
         else:
             done_providers.discard(pid)
 
-    # Stage 2D: Default models (refresh live `omg models` after adding keys & sync via `omg config set gen.<media>`)
+    # Stage 2D: Default models (always fetch live `omg models` & present numbered picker tables)
     say("\nDefault OhMyGame models (image required; language defaults to pick in chat session):")
-    live_media_models = dict(probe.get("models") if isinstance(probe.get("models"), dict) else {})
-    if keys_updated and omg_bin_live:
-        for cat in ohmygame_env.MEDIA_CATEGORIES:
+    live_media_models: dict[str, list[dict[str, str]]] = {}
+    raw_probe_models = probe.get("models") if isinstance(probe.get("models"), dict) else {}
+    for cat in ohmygame_env.MEDIA_CATEGORIES:
+        if omg_bin_live:
             mres = ohmygame_env.run_omg_json(omg_bin_live, ["models", cat], lan_address=omg["lan_address"])
             if mres.get("ok"):
-                live_media_models[cat] = ohmygame_env._extract_list(mres.get("data"), "models", "items", cat)
+                live_media_models[cat] = ohmygame_env.extract_media_models(mres.get("data"), cat)
+                continue
+        live_media_models[cat] = ohmygame_env.extract_media_models(raw_probe_models.get(cat) or [], cat)
+
     for cat, label in (
-        ("image", "  Default Image model"),
-        ("video", "  Default Video model (optional)"),
-        ("3d", "  Default 3D model (optional)"),
-        ("audio", "  Default Audio model (optional)"),
+        ("image", "Default Image model"),
+        ("video", "Default Video model (optional)"),
+        ("3d", "Default 3D model (optional)"),
+        ("audio", "Default Audio model (optional)"),
     ):
-        avail = live_media_models.get(cat) or []
-        if avail:
-            names = [
-                str(m.get("name") or m.get("id") or "") if isinstance(m, dict) else str(m)
-                for m in avail
-            ]
-            names = [n for n in names if n]
-            if names:
-                say(f"  Available {cat} models: {', '.join(names[:10])}")
-        chosen = _prompt_ohmygame_model_slot(label, omg["defaults"][cat], ask=ask)
+        chosen = _prompt_model_table_picker(
+            label,
+            live_media_models.get(cat) or [],
+            omg["defaults"][cat],
+            ask=ask,
+            say=say,
+        )
         omg["defaults"][cat] = chosen
         if omg_bin_live and chosen.get("model"):
             cfg_val = chosen["model"] if not chosen.get("provider") else f"{chosen['provider']}/{chosen['model']}"
@@ -1010,11 +1055,20 @@ def _run_ohmygame_setup_interactive(
                 say(f"    [OK] Synced `omg config set gen.{cat} {cfg_val}`")
             else:
                 say(f"    [WARN] Could not sync `gen.{cat}`: {cres.get('error')}")
-    omg["defaults"]["language"] = _prompt_ohmygame_model_slot(
-        "  Default Language model (optional; press Enter to pick in chat)",
+
+    lang_options: list[dict[str, str]] = []
+    for pid, pentry in omg["providers"].items():
+        if not isinstance(pentry, dict) or not pentry.get("enabled"):
+            continue
+        for mod in (pentry.get("enabled_models") or []):
+            lang_options.append({"provider": pid, "model": str(mod), "label": f"{pid} / {mod}"})
+    omg["defaults"]["language"] = _prompt_model_table_picker(
+        "Default Language model (optional; 0 = pick in chat)",
+        lang_options,
         omg["defaults"]["language"],
         allow_chat=True,
         ask=ask,
+        say=say,
     )
 
     # Stage 2E: Engine/tool plugins (optional)
