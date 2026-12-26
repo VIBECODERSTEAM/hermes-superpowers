@@ -1103,3 +1103,104 @@ def test_ohmygame_provider_fetch_add_config_and_doctor_port_mismatch(monkeypatch
     assert "omg serve --port 48121 --idle-timeout 0" in joined
     assert "mismatch" in joined
 
+
+def test_provider_matches_model_handles_aliases_and_rejects_unrelated():
+    import ohmygame_env
+
+    assert ohmygame_env.provider_matches_model("google", "google", "gemini-nano-banana-2.1") is True
+    assert ohmygame_env.provider_matches_model("google", "google-gemini", "gemini-nano-banana-2.1") is True
+    assert ohmygame_env.provider_matches_model("google", "gemini", "imagen-3") is True
+    assert ohmygame_env.provider_matches_model("google", "", "google/gemini-nano-banana-2.1") is True
+    assert ohmygame_env.provider_matches_model("google", "openai", "gpt-image-1") is False
+    assert ohmygame_env.provider_matches_model("google", "fal", "flux-pro") is False
+
+
+def test_stage_2c_shows_language_and_media_models_together_in_provider_checkboxes(
+    fake_hermes_env, monkeypatch, tmp_path
+):
+    import cli
+    import ohmygame_env
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+    monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: True)
+
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": True,
+            "cli_path": "/usr/local/bin/omg",
+            "cli_version": "0.0.0-beta.6.3",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "shell_path_setting": str(fake_bash),
+            "shell_path_setting_source": str(tmp_path / ".pi" / "agent" / "settings.json"),
+            "shell_path_setting_valid": True,
+            "engine_running": True,
+            "engine_port": 35847,
+            "devices": [{"name": "pc"}],
+            "providers": [
+                {
+                    "id": "google",
+                    "name": "Google",
+                    "kind": "provider",
+                    "configured": True,
+                    "enabled": True,
+                    "capabilities": ["language"],
+                    "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+                },
+            ],
+            "models": {"image": [], "video": [], "3d": [], "audio": []},
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+
+    def _fake_omg_json(_omg_bin, sub_args, **_kw):
+        if sub_args[:2] == ["models", "image"]:
+            return {
+                "ok": True,
+                "data": {
+                    "ok": True,
+                    "result": {
+                        "data": {
+                            "models": [
+                                {"provider": "google-gemini", "id": "gemini-nano-banana-2.1"},
+                                {"provider": "openai", "id": "gpt-image-1"},
+                            ]
+                        }
+                    },
+                },
+            }
+        return {"ok": True, "data": {"ok": True, "result": {"data": {"models": []}}}}
+
+    monkeypatch.setattr(ohmygame_env, "run_omg_json", _fake_omg_json)
+    monkeypatch.setattr(ohmygame_env, "set_omg_config_value", lambda _bin, k, v: {"ok": True, "key": k, "value": v})
+
+    spoken: list[str] = []
+    # 2A: default_classification ("ask")
+    # 2B: lan ("hermes-lan.local"), create new pair link ("n")
+    # 2C: pick provider 1 ("google"), keep existing auth ("3"), toggle model 3 (image model), done (""), finish providers ("0")
+    # 2D: default image pick 1 (gemini-nano-banana-2.1), video/3d/audio/lang ("")
+    # 2E: plugins ("")
+    answers = iter([
+        "ask",
+        "hermes-lan.local", "n",
+        "1", "3", "3", "", "0",
+        "1", "", "", "", "",
+        "",
+    ])
+    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": next(answers), say=spoken.append)
+    out = "\n".join(spoken)
+    assert "[language] gemini-2.5-flash" in out
+    assert "[language] gemini-2.5-pro" in out
+    assert "[image]" in out and "gemini-nano-banana-2.1" in out
+    assert "1 selected, 2 disabled - DONE" in out
+    assert res["providers"]["google"]["enabled_models"] == ["gemini-nano-banana-2.1"]
+    assert "image" in res["providers"]["google"]["capabilities"]
+    assert res["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}
+
+

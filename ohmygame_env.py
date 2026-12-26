@@ -680,6 +680,60 @@ def extract_media_models(data: Any, category: str) -> list[dict[str, str]]:
     return out
 
 
+_PROVIDER_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"google", "google-gemini", "gemini", "google-ai", "google-ai-studio", "google-generative-ai"}),
+    frozenset({"openai", "openai-images", "openai-codex"}),
+    frozenset({"zhipu", "zai"}),
+    frozenset({"moonshot", "moonshotai-cn", "kimi", "kimi-coding"}),
+    frozenset({"minimax", "minimax-cn"}),
+    frozenset({"qwen", "qwen-token-plan", "qwen-token-plan-cn", "qwen-token-plan-individual", "qwen-token-plan-individual-cn"}),
+)
+
+
+def provider_matches_model(provider_id: str, model_provider: str, model_id: str = "") -> bool:
+    """Return True if a media model belongs to ``provider_id`` (handles aliases like google <-> google-gemini)."""
+    pid = str(provider_id or "").strip().lower()
+    mp = str(model_provider or "").strip().lower()
+    mid = str(model_id or "").strip().lower()
+    if not pid:
+        return False
+    if not mp and "/" in mid:
+        mp = mid.split("/", 1)[0].strip()
+    if not mp:
+        return False
+    if mp == pid:
+        return True
+    if mp.startswith(f"{pid}-") or pid.startswith(f"{mp}-"):
+        return True
+    for group in _PROVIDER_ALIAS_GROUPS:
+        if pid in group and mp in group:
+            return True
+    return False
+
+
+def fetch_all_media_models(
+    omg_bin: str,
+    *,
+    lan_address: str = "",
+    include_hidden: bool = True,
+    fallback_models: dict[str, Any] | None = None,
+) -> dict[str, list[dict[str, str]]]:
+    """Fetch ``omg models <category> [--all] --json`` for image, video, 3d, and audio."""
+    raw_fallback = fallback_models if isinstance(fallback_models, dict) else {}
+    out: dict[str, list[dict[str, str]]] = {}
+    for cat in MEDIA_CATEGORIES:
+        if omg_bin:
+            args = ["models", cat]
+            if include_hidden:
+                args.append("--all")
+            mres = run_omg_json(omg_bin, args, lan_address=lan_address)
+            if mres.get("ok"):
+                out[cat] = extract_media_models(mres.get("data"), cat)
+                continue
+        out[cat] = extract_media_models(raw_fallback.get(cat) or [], cat)
+    return out
+
+
 def _extract_provider_id(item: dict[str, Any]) -> str:
     return str(item.get("id") or item.get("slug") or item.get("provider") or item.get("name") or "").strip()
 

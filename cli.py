@@ -517,6 +517,7 @@ def _prompt_model_checkboxes(
     available_models: list[str],
     selected_models: list[str],
     *,
+    display_labels: dict[str, str] | None = None,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
 ) -> list[str]:
@@ -524,12 +525,14 @@ def _prompt_model_checkboxes(
     ordered = list(dict.fromkeys([str(m).strip() for m in available_models if str(m).strip()]))
     if not ordered:
         return []
+    labels = display_labels or {}
     selected = {m for m in selected_models if m in ordered}
     while True:
         say(f"\n    {title} ({len(selected)}/{len(ordered)} selected):")
         for idx, name in enumerate(ordered, 1):
             mark = "x" if name in selected else " "
-            say(f"      [{mark}] {idx:2d}) {name}")
+            shown = labels.get(name, name)
+            say(f"      [{mark}] {idx:2d}) {shown}")
         raw = _safe_ask(ask, "    Toggle numbers/ranges (e.g. 1,3-5), 'a'=all, 'n'=none, Enter=done: ").strip().lower()
         if not raw:
             break
@@ -832,10 +835,46 @@ def _run_ohmygame_setup_interactive(
             })
 
     omg_bin_live = str(probe["cli_path"]) if (probe.get("cli_found") and probe.get("cli_path")) else ""
+    raw_probe_models = probe.get("models") if isinstance(probe.get("models"), dict) else {}
+    live_media_models = ohmygame_env.fetch_all_media_models(
+        omg_bin_live,
+        lan_address=omg["lan_address"],
+        include_hidden=True,
+        fallback_models=raw_probe_models,
+    )
+
+    def _collect_provider_models(
+        pid: str,
+        lang_models: list[str],
+        media_by_cat: dict[str, list[dict[str, str]]],
+    ) -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
+        ordered: list[str] = []
+        display_labels: dict[str, str] = {}
+        media_hits: dict[str, list[str]] = {}
+        for mod in lang_models:
+            m = str(mod).strip()
+            if m and m not in display_labels:
+                ordered.append(m)
+                display_labels[m] = f"[language] {m}"
+        for cat in ohmygame_env.MEDIA_CATEGORIES:
+            for item in media_by_cat.get(cat) or []:
+                mp = str(item.get("provider") or "")
+                mm = str(item.get("model") or "").strip()
+                if not mm:
+                    continue
+                if ohmygame_env.provider_matches_model(pid, mp, mm):
+                    media_hits.setdefault(cat, []).append(mm)
+                    if mm not in display_labels:
+                        ordered.append(mm)
+                        tag = f"[{cat}]".ljust(10)
+                        display_labels[mm] = f"{tag} {mm}"
+        return ordered, display_labels, media_hits
+
     keys_updated = False
     done_providers: set[str] = set()
     total_models_by_pid: dict[str, int] = {
-        pid: len(info.get("models") or []) for pid, info in catalog.items()
+        pid: len(_collect_provider_models(pid, list(info.get("models") or []), live_media_models)[0])
+        for pid, info in catalog.items()
     }
     while True:
         pid_list = list(catalog.keys())
@@ -952,8 +991,10 @@ def _run_ohmygame_setup_interactive(
         kind = str(info.get("kind") or ("gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"))
         existing = omg["providers"].get(pid) or {}
         caps = list(existing.get("capabilities") or info.get("capabilities") or [])
+        lang_models = list(dict.fromkeys([*(info.get("models") or [])]))
+        combined_models, combined_labels, media_hits = _collect_provider_models(pid, lang_models, live_media_models)
         enabled_models = list(existing.get("enabled_models") or [])
-        available_models = list(dict.fromkeys([*(info.get("models") or []), *enabled_models]))
+        available_models = list(dict.fromkeys([*combined_models, *enabled_models]))
         enabled = True
 
         say(f"\n  Configuring {kind} '{pid}':")
@@ -970,19 +1011,21 @@ def _run_ohmygame_setup_interactive(
             enabled = False
             enabled_models = []
         else:
+            refreshed_auth = False
             if auth_choice == "1":
                 secret = getpass.getpass(f"    API key for {pid} (hidden): ").strip()
                 if secret and omg_bin_live:
                     kres = ohmygame_env.set_provider_key(omg_bin_live, pid, secret)
                     if kres.get("ok"):
                         keys_updated = True
+                        refreshed_auth = True
                         info["configured"] = True
                         say(f"    [OK] Key forwarded to OhMyGame credential store for '{pid}'.")
                         fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)
                         if fres.get("ok") and fres.get("models"):
-                            available_models = list(fres["models"])
-                            info["models"] = list(available_models)
-                            say(f"    [OK] Fetched {len(available_models)} language model(s) from '{pid}' (media models checked in next step).")
+                            lang_models = list(fres["models"])
+                            info["models"] = list(lang_models)
+                            say(f"    [OK] Fetched {len(lang_models)} language model(s) from '{pid}'.")
                     else:
                         say(f"    [WARN] Failed to save key for '{pid}': {kres.get('error')}")
                 elif secret:
@@ -992,21 +1035,38 @@ def _run_ohmygame_setup_interactive(
                 lres = ohmygame_env.run_provider_login(omg_bin_live, pid)
                 if lres.get("ok"):
                     keys_updated = True
+                    refreshed_auth = True
                     info["configured"] = True
                     say(f"    [OK] Signed in to '{pid}'.")
                 else:
                     say(f"    [WARN] Login failed for '{pid}': {lres.get('error')}")
-            elif auth_choice == "3" and omg_bin_live and info.get("configured") and not available_models:
+            elif auth_choice == "3" and omg_bin_live and info.get("configured") and not lang_models:
                 fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)
                 if fres.get("ok") and fres.get("models"):
-                    available_models = list(fres["models"])
-                    info["models"] = list(available_models)
+                    lang_models = list(fres["models"])
+                    info["models"] = list(lang_models)
 
+            if refreshed_auth and omg_bin_live:
+                live_media_models = ohmygame_env.fetch_all_media_models(
+                    omg_bin_live,
+                    lan_address=omg["lan_address"],
+                    include_hidden=True,
+                    fallback_models=live_media_models,
+                )
+
+            combined_models, combined_labels, media_hits = _collect_provider_models(pid, lang_models, live_media_models)
+            for cat in media_hits:
+                if cat not in caps:
+                    caps.append(cat)
+            available_models = list(dict.fromkeys([*combined_models, *enabled_models]))
+            if not media_hits:
+                say(f"    [INFO] No media models (image/video/3d/audio) reported for '{pid}' by `omg models --all`.")
             if available_models:
                 enabled_models = _prompt_model_checkboxes(
-                    f"Enabled language models for '{pid}'",
+                    f"Enabled models for '{pid}' (language + media)",
                     available_models,
                     enabled_models,
+                    display_labels=combined_labels,
                     ask=ask,
                     say=say,
                 )
@@ -1028,17 +1088,15 @@ def _run_ohmygame_setup_interactive(
         else:
             done_providers.discard(pid)
 
-    # Stage 2D: Default models (always fetch live `omg models` & present numbered picker tables)
+    # Stage 2D: Default models (reuse refreshed live media models & present numbered picker tables)
     say("\nDefault OhMyGame models (image required; language defaults to pick in chat session):")
-    live_media_models: dict[str, list[dict[str, str]]] = {}
-    raw_probe_models = probe.get("models") if isinstance(probe.get("models"), dict) else {}
-    for cat in ohmygame_env.MEDIA_CATEGORIES:
-        if omg_bin_live:
-            mres = ohmygame_env.run_omg_json(omg_bin_live, ["models", cat], lan_address=omg["lan_address"])
-            if mres.get("ok"):
-                live_media_models[cat] = ohmygame_env.extract_media_models(mres.get("data"), cat)
-                continue
-        live_media_models[cat] = ohmygame_env.extract_media_models(raw_probe_models.get(cat) or [], cat)
+    if omg_bin_live and keys_updated:
+        live_media_models = ohmygame_env.fetch_all_media_models(
+            omg_bin_live,
+            lan_address=omg["lan_address"],
+            include_hidden=True,
+            fallback_models=live_media_models,
+        )
 
     for cat, label in (
         ("image", "Default Image model"),
