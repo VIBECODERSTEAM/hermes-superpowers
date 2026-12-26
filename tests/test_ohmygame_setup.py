@@ -421,9 +421,9 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Stage 2 opt-in: "y"
     # 2A (both omg & bash auto-detected): write shellPath ("n"), default_classification ("designed")
     # 2B: lan_address ("hermes-lan.local"), pair now ("n")  [no port prompt!]
-    # 2C Provider google-gemini: enable ("y"), auth ("1" API key), checkbox toggle ("a", "") -> selects both
-    # 2C Gateway openrouter: enable ("y"), auth ("1" API key), checkbox toggle ("a", "") -> selects fetched
-    # 2C Custom provider?: "n"
+    # 2C Provider menu: pick "1" (google-gemini) -> auth "1" -> checkbox "a", ""
+    #                   pick "2" (openrouter) -> auth "1" -> checkbox "a", ""
+    #                   pick "0" (Done with providers -> Default Models)
     # 2D Defaults: image ("google-gemini/gemini-nano-banana-2.1"), video (""), 3d (""), audio (""), language ("")
     # 2E Plugins: plugins ("godot"), program for godot ("")
     answers = iter([
@@ -431,9 +431,9 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
         "y",
         "n", "designed",
         "hermes-lan.local", "n",
-        "y", "1", "a", "",
-        "y", "1", "a", "",
-        "n",
+        "1", "1", "a", "",
+        "2", "1", "a", "",
+        "0",
         "google-gemini/gemini-nano-banana-2.1", "", "", "", "",
         "godot", "",
     ])
@@ -473,6 +473,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     assert omg["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}
     assert omg["defaults"]["language"] == {"provider": "", "model": ""}
     assert omg["plugins"] == ["godot"]
+    assert "2 selected, 0 disabled - DONE" in "\n".join(spoken)
 
 
 # ---------------------------------------------------------------------------
@@ -777,13 +778,13 @@ def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
     spoken: list[str] = []
     # 2A: check omg again ("1"), install bash ("y"), write shellPath ("y"), default_classification ("ask")
     # 2B: lan (""), pair now ("n")  [no port prompt!]
-    # 2C: add custom provider ("n")
+    # 2C: done with providers ("0")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "1", "y", "y", "ask",
         "", "n",
-        "n",
+        "0",
         "", "", "", "", "",
         "",
     ])
@@ -921,13 +922,13 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
     spoken: list[str] = []
     # 2A: default_classification ("designed")  [omg, bash, shellPath already OK]
     # 2B: lan ("hermes-lan.local"), recheck port ("1"), pair now ("y"), press Enter after opening ("")
-    # 2C: add custom ("n")
+    # 2C: done with providers ("0")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "designed",
         "hermes-lan.local", "1", "y", "",
-        "n",
+        "0",
         "", "", "", "", "",
         "",
     ])
