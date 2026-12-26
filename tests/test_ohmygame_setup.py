@@ -1186,19 +1186,32 @@ def test_stage_2c_shows_language_and_media_models_together_in_provider_checkboxe
     # 2C: pick provider 1 ("google"), keep existing auth ("3"), toggle model 3 (image model), done (""), finish providers ("0")
     # 2D: default image pick 1 (gemini-nano-banana-2.1), video/3d/audio/lang ("")
     # 2E: plugins ("")
+    # 2E: plugins ("godot") — must NOT prompt for a manual path override
     answers = iter([
         "ask",
         "hermes-lan.local", "n",
         "1", "3", "3", "", "0",
         "1", "", "", "", "",
-        "",
+        "godot",
     ])
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/godot4" if name == "godot4" else None)
     res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": next(answers), say=spoken.append)
     out = "\n".join(spoken)
     assert "[language] gemini-2.5-flash" in out
     assert "[language] gemini-2.5-pro" in out
     assert "[image]" in out and "gemini-nano-banana-2.1" in out
     assert "1 selected, 2 disabled - DONE" in out
+    # Stage 2D must show ONLY the enabled image model (not openai/gpt-image-1)
+    default_img_section = out.split("Default Image model", 1)[1].split("Default Video model", 1)[0]
+    assert "gemini-nano-banana-2.1" in default_img_section
+    assert "gpt-image-1" not in default_img_section
+    # Stage 2D Default Language model must NOT list the image model
+    default_lang_section = out.split("Default Language model", 1)[1].split("Engine / Tool plugins", 1)[0]
+    assert "gemini-nano-banana-2.1" not in default_lang_section
+    # Stage 2E auto-detected godot4 without prompting for a manual path
+    assert "Detected 'godot' binary: /usr/bin/godot4" in out
+    assert "Binary path override" not in out
+    assert res["plugin_programs"]["godot"] == "/usr/bin/godot4"
     assert res["providers"]["google"]["enabled_models"] == ["gemini-nano-banana-2.1"]
     assert "image" in res["providers"]["google"]["capabilities"]
     assert res["defaults"]["image"] == {"provider": "google-gemini", "model": "gemini-nano-banana-2.1"}

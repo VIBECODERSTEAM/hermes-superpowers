@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -1088,7 +1089,7 @@ def _run_ohmygame_setup_interactive(
         else:
             done_providers.discard(pid)
 
-    # Stage 2D: Default models (reuse refreshed live media models & present numbered picker tables)
+    # Stage 2D: Default models (filter strictly to enabled Stage 2C models; keep language & media separate)
     say("\nDefault OhMyGame models (image required; language defaults to pick in chat session):")
     if omg_bin_live and keys_updated:
         live_media_models = ohmygame_env.fetch_all_media_models(
@@ -1098,15 +1099,40 @@ def _run_ohmygame_setup_interactive(
             fallback_models=live_media_models,
         )
 
+    enabled_provs = [
+        (pid, pentry)
+        for pid, pentry in omg["providers"].items()
+        if isinstance(pentry, dict) and pentry.get("enabled")
+    ]
+    all_media_ids: set[str] = {
+        str(item.get("model") or "").strip().lower()
+        for cat_items in live_media_models.values()
+        for item in (cat_items or [])
+        if str(item.get("model") or "").strip()
+    }
+    any_provider_selected = any(bool(pentry.get("enabled_models")) for _pid, pentry in enabled_provs)
+
     for cat, label in (
         ("image", "Default Image model"),
         ("video", "Default Video model (optional)"),
         ("3d", "Default 3D model (optional)"),
         ("audio", "Default Audio model (optional)"),
     ):
+        cat_live = list(live_media_models.get(cat) or [])
+        if any_provider_selected:
+            cat_options = [
+                opt for opt in cat_live
+                if any(
+                    ohmygame_env.provider_matches_model(pid, str(opt.get("provider") or ""), str(opt.get("model") or ""))
+                    and str(opt.get("model") or "").strip() in {str(m).strip() for m in (pentry.get("enabled_models") or [])}
+                    for pid, pentry in enabled_provs
+                )
+            ]
+        else:
+            cat_options = cat_live
         chosen = _prompt_model_table_picker(
             label,
-            live_media_models.get(cat) or [],
+            cat_options,
             omg["defaults"][cat],
             ask=ask,
             say=say,
@@ -1121,11 +1147,12 @@ def _run_ohmygame_setup_interactive(
                 say(f"    [WARN] Could not sync `gen.{cat}`: {cres.get('error')}")
 
     lang_options: list[dict[str, str]] = []
-    for pid, pentry in omg["providers"].items():
-        if not isinstance(pentry, dict) or not pentry.get("enabled"):
-            continue
+    for pid, pentry in enabled_provs:
         for mod in (pentry.get("enabled_models") or []):
-            lang_options.append({"provider": pid, "model": str(mod), "label": f"{pid} / {mod}"})
+            mod_s = str(mod).strip()
+            if not mod_s or mod_s.lower() in all_media_ids:
+                continue
+            lang_options.append({"provider": pid, "model": mod_s, "label": f"{pid} / {mod_s}"})
     omg["defaults"]["language"] = _prompt_model_table_picker(
         "Default Language model (optional; 0 = pick in chat)",
         lang_options,
@@ -1135,7 +1162,7 @@ def _run_ohmygame_setup_interactive(
         say=say,
     )
 
-    # Stage 2E: Engine/tool plugins (optional)
+    # Stage 2E: Engine/tool plugins (optional; auto-detect binaries without prompting for unknown paths)
     say("\nEngine / Tool plugins (optional, e.g. godot, unity, unreal, cocos, blender, aseprite, tiled):")
     plugins_default = ",".join(omg["plugins"])
     plugins_raw = _safe_ask(ask, f"  Desired plugins (comma-separated, 'none' to clear) [{plugins_default}]: ").strip()
@@ -1144,12 +1171,44 @@ def _run_ohmygame_setup_interactive(
             omg["plugins"] = []
         else:
             omg["plugins"] = [p.strip() for p in plugins_raw.split(",") if p.strip()]
+    live_plugins_map = {
+        str(p.get("name") or p.get("id") or "").strip().lower(): p
+        for p in (probe.get("plugins") or [])
+        if isinstance(p, dict)
+    }
+    _plugin_bin_aliases: dict[str, tuple[str, ...]] = {
+        "godot": ("godot4", "godot"),
+        "unity": ("unity-editor", "unity", "Unity"),
+        "unreal": ("UnrealEditor", "UE4Editor", "unreal"),
+        "blender": ("blender",),
+        "aseprite": ("aseprite",),
+        "tiled": ("tiled",),
+    }
     new_programs: dict[str, str] = {}
     for pname in omg["plugins"]:
-        cur_prog = str(omg["plugin_programs"].get(pname) or "")
-        prog_val = _prompt_str(f"  Binary path override for '{pname}' (blank = auto-detect)", cur_prog, ask)
-        if prog_val:
-            new_programs[pname] = prog_val
+        pl_low = pname.lower()
+        lp = live_plugins_map.get(pl_low)
+        if lp and lp.get("enabled", True):
+            say(f"  [OK]   OhMyGame plugin '{pname}' is installed and enabled.")
+        elif lp:
+            say(f"  [WARN] OhMyGame plugin '{pname}' is installed but disabled — run: omg plugin enable {pname} --json")
+        elif omg_bin_live:
+            say(f"  [INFO] OhMyGame plugin '{pname}' not installed yet — run in SSH: omg plugin add {pname}")
+        cur_prog = str(omg["plugin_programs"].get(pname) or "").strip()
+        found_bin = ""
+        for cand in _plugin_bin_aliases.get(pl_low, (pname,)):
+            hit = shutil.which(cand)
+            if hit:
+                found_bin = hit
+                break
+        if cur_prog:
+            new_programs[pname] = cur_prog
+            say(f"  [OK]   Using saved binary path for '{pname}': {cur_prog}")
+        elif found_bin:
+            new_programs[pname] = found_bin
+            say(f"  [OK]   Detected '{pname}' binary: {found_bin}")
+        else:
+            say(f"  [INFO] '{pname}' binary not found on PATH — install '{pname}' via SSH if needed, then re-run setup.")
     omg["plugin_programs"] = new_programs
 
     return omg
