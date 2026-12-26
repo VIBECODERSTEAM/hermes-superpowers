@@ -420,9 +420,9 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     # Core: mom provider ("1"), mom model ("1"), worker_fails (""), mom_fails (""), offpeak (""), verify_gate ("")
     # Stage 2 opt-in: "y"
     # 2A (both omg & bash auto-detected): write shellPath ("n"), default_classification ("designed")
-    # 2B: lan_address ("hermes-lan.local"), browser_port ("48121"), pair now ("n")
-    # 2C Provider google-gemini: enable ("y"), auth choice ("1" API key), enabled_models ("gemini-nano-banana-2.1,gemini-2.5-pro")
-    # 2C Gateway openrouter: enable ("y"), auth choice ("1" API key), enabled_models ("openai/gpt-image-1")
+    # 2B: lan_address ("hermes-lan.local"), pair now ("n")  [no port prompt!]
+    # 2C Provider google-gemini: enable ("y"), auth ("1" API key), checkbox toggle ("a", "") -> selects both
+    # 2C Gateway openrouter: enable ("y"), auth ("1" API key), checkbox toggle ("a", "") -> selects fetched
     # 2C Custom provider?: "n"
     # 2D Defaults: image ("google-gemini/gemini-nano-banana-2.1"), video (""), 3d (""), audio (""), language ("")
     # 2E Plugins: plugins ("godot"), program for godot ("")
@@ -430,9 +430,9 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
         "1", "1", "", "", "", "",
         "y",
         "n", "designed",
-        "hermes-lan.local", "48121", "n",
-        "y", "1", "gemini-nano-banana-2.1,gemini-2.5-pro",
-        "y", "1", "openai/gpt-image-1",
+        "hermes-lan.local", "n",
+        "y", "1", "a", "",
+        "y", "1", "a", "",
         "n",
         "google-gemini/gemini-nano-banana-2.1", "", "", "", "",
         "godot", "",
@@ -464,7 +464,7 @@ def test_cli_setup_interactive_ohmygame_with_masked_key_gateway_and_defaults(
     assert omg["enabled"] is True
     assert omg["default_classification"] == "designed"
     assert omg["lan_address"] == "hermes-lan.local"
-    assert omg["browser_port"] == 48121
+    assert omg["browser_port"] == 4321
     assert synced_cfg == [("gen.image", "google-gemini/gemini-nano-banana-2.1")]
     assert omg["providers"]["google-gemini"]["enabled"] is True
     assert omg["providers"]["google-gemini"]["enabled_models"] == ["gemini-nano-banana-2.1", "gemini-2.5-pro"]
@@ -776,13 +776,13 @@ def test_interactive_setup_missing_omg_recheck_and_deactivate_menu(
     monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: True)
     spoken: list[str] = []
     # 2A: check omg again ("1"), install bash ("y"), write shellPath ("y"), default_classification ("ask")
-    # 2B: lan (""), port ("48121"), pair now ("n")
+    # 2B: lan (""), pair now ("n")  [no port prompt!]
     # 2C: add custom provider ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "1", "y", "y", "ask",
-        "", "48121", "n",
+        "", "n",
         "n",
         "", "", "", "", "",
         "",
@@ -920,13 +920,13 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
 
     spoken: list[str] = []
     # 2A: default_classification ("designed")  [omg, bash, shellPath already OK]
-    # 2B: lan ("hermes-lan.local"), port ("48121"), recheck port ("1"), pair now ("y"), press Enter after opening ("")
+    # 2B: lan ("hermes-lan.local"), recheck port ("1"), pair now ("y"), press Enter after opening ("")
     # 2C: add custom ("n")
     # 2D: image/video/3d/audio/language ("")
     # 2E: plugins ("")
     answers = iter([
         "designed",
-        "hermes-lan.local", "48121", "1", "y", "",
+        "hermes-lan.local", "1", "y", "",
         "n",
         "", "", "", "", "",
         "",
@@ -936,10 +936,30 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
     assert res["browser_port"] == 4567
     assert "SECRET-ONE-TIME-CODE" not in json.dumps(res)
     out = "\n".join(spoken)
-    assert "omg serve --port 48121 --idle-timeout 0" in out
+    assert "omg serve --port 35847 --idle-timeout 0" in out
     assert "ufw allow" in out
     assert "http://hermes-lan.local:4567/pair#SECRET-ONE-TIME-CODE" in out
     assert "Paired LAN devices verified: 1" in out
+
+
+def test_prompt_model_checkboxes_supports_all_none_and_ranges():
+    import cli
+
+    models = ["m1", "m2", "m3", "m4", "m5"]
+    spoken: list[str] = []
+    # Select all -> deselect all -> toggle 1,3-4 -> finish
+    ans = iter(["a", "n", "1,3-4", ""])
+    res = cli._prompt_model_checkboxes(
+        "Test models",
+        models,
+        [],
+        ask=lambda _p="": next(ans),
+        say=spoken.append,
+    )
+    assert res == ["m1", "m3", "m4"]
+    joined = "\n".join(spoken)
+    assert "[ ]  1) m1" in joined
+    assert "[x]  1) m1" in joined
 
 
 def test_ohmygame_provider_fetch_add_config_and_doctor_port_mismatch(monkeypatch, tmp_path):

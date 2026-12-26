@@ -512,6 +512,60 @@ def _parse_ohmygame_model_slot(spec: str, *, allow_chat: bool = False) -> dict[s
     return {"provider": prov, "model": mod}
 
 
+def _prompt_model_checkboxes(
+    title: str,
+    available_models: list[str],
+    selected_models: list[str],
+    *,
+    ask: Callable[[str], str],
+    say: Callable[[str], Any],
+) -> list[str]:
+    """Interactive SSH-safe checkbox selector: toggle numbers/ranges, 'a'=all, 'n'=none, Enter=done."""
+    ordered = list(dict.fromkeys([str(m).strip() for m in available_models if str(m).strip()]))
+    if not ordered:
+        return []
+    selected = {m for m in selected_models if m in ordered}
+    while True:
+        say(f"\n    {title} ({len(selected)}/{len(ordered)} selected):")
+        for idx, name in enumerate(ordered, 1):
+            mark = "x" if name in selected else " "
+            say(f"      [{mark}] {idx:2d}) {name}")
+        raw = _safe_ask(ask, "    Toggle numbers/ranges (e.g. 1,3-5), 'a'=all, 'n'=none, Enter=done: ").strip().lower()
+        if not raw:
+            break
+        if raw in {"a", "all"}:
+            selected = set(ordered)
+            continue
+        if raw in {"n", "none", "clear"}:
+            selected.clear()
+            continue
+        for part in raw.split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            if "-" in tok:
+                bounds = tok.split("-", 1)
+                if bounds[0].strip().isdigit() and bounds[1].strip().isdigit():
+                    lo, hi = int(bounds[0].strip()), int(bounds[1].strip())
+                    if lo > hi:
+                        lo, hi = hi, lo
+                    for i in range(max(1, lo), min(len(ordered), hi) + 1):
+                        m = ordered[i - 1]
+                        if m in selected:
+                            selected.remove(m)
+                        else:
+                            selected.add(m)
+            elif tok.isdigit():
+                i = int(tok)
+                if 1 <= i <= len(ordered):
+                    m = ordered[i - 1]
+                    if m in selected:
+                        selected.remove(m)
+                    else:
+                        selected.add(m)
+    return [m for m in ordered if m in selected]
+
+
 def _prompt_ohmygame_model_slot(
     label: str,
     current: dict[str, str],
@@ -628,22 +682,14 @@ def _run_ohmygame_setup_interactive(
         ask,
     )
 
-    # Stage 2B: Fixed port (default 48121), TCP reachability check, then LAN pairing
+    # Stage 2B: Trusted-LAN pairing (port auto-detected from OhMyGame; default 35847)
     lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()
     omg["lan_address"] = _prompt_str(
         "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
         lan_default,
         ask,
     )
-    port_default = int(omg["browser_port"] or probe.get("engine_port") or ohmygame_env.DEFAULT_BROWSER_PORT)
-    omg["browser_port"] = _prompt_int(
-        "Fixed OhMyGame HTTP port (for `omg serve --port` and ufw)",
-        port_default,
-        minimum=1,
-        ask=ask,
-    )
-    if omg["browser_port"] > 65535:
-        raise ValueError("OhMyGame browser port must be between 1 and 65535")
+    omg["browser_port"] = int(omg["browser_port"] or probe.get("engine_port") or ohmygame_env.DEFAULT_BROWSER_PORT)
 
     dev_count = len(probe.get("devices") or [])
     if probe.get("cli_found") and probe.get("cli_path"):
@@ -742,6 +788,7 @@ def _run_ohmygame_setup_interactive(
             })
 
     omg_bin_live = str(probe["cli_path"]) if (probe.get("cli_found") and probe.get("cli_path")) else ""
+    keys_updated = False
     for pid, info in catalog.items():
         kind = str(info.get("kind") or ("gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"))
         existing = omg["providers"].get(pid) or {}
@@ -751,6 +798,7 @@ def _run_ohmygame_setup_interactive(
         status_str = "connected" if info.get("configured") else "needs auth"
         enabled = _prompt_bool(f"  Enable {kind} '{pid}'{caps_str} ({status_str})?", cur_enabled, ask)
         enabled_models = list(existing.get("enabled_models") or info.get("models") or [])
+        available_models = list(dict.fromkeys([*(info.get("models") or []), *enabled_models]))
         if enabled:
             if not info.get("configured"):
                 say(f"    Auth for '{pid}': 1) API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Skip")
@@ -760,11 +808,13 @@ def _run_ohmygame_setup_interactive(
                     if secret and omg_bin_live:
                         kres = ohmygame_env.set_provider_key(omg_bin_live, pid, secret)
                         if kres.get("ok"):
+                            keys_updated = True
                             say(f"    [OK] Key forwarded to OhMyGame credential store for '{pid}'.")
                             fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)
                             if fres.get("ok") and fres.get("models"):
-                                enabled_models = fres["models"]
-                                say(f"    [OK] Fetched {len(enabled_models)} model(s) from '{pid}'.")
+                                available_models = list(fres["models"])
+                                enabled_models = list(existing.get("enabled_models") or [])
+                                say(f"    [OK] Fetched {len(available_models)} language model(s) from '{pid}' (media models checked in next step).")
                         else:
                             say(f"    [WARN] Failed to save key for '{pid}': {kres.get('error')}")
                     elif secret:
@@ -773,16 +823,20 @@ def _run_ohmygame_setup_interactive(
                 elif auth_choice == "2" and omg_bin_live:
                     lres = ohmygame_env.run_provider_login(omg_bin_live, pid)
                     if lres.get("ok"):
+                        keys_updated = True
                         say(f"    [OK] Signed in to '{pid}'.")
                     else:
                         say(f"    [WARN] Login failed for '{pid}': {lres.get('error')}")
-            models_default = ",".join(enabled_models)
-            models_raw = _prompt_str(
-                f"    Enabled models for '{pid}' (comma-separated, blank = all/default)",
-                models_default,
-                ask,
-            )
-            enabled_models = [m.strip() for m in models_raw.split(",") if m.strip()]
+            if available_models:
+                enabled_models = _prompt_model_checkboxes(
+                    f"Enabled language models for '{pid}'",
+                    available_models,
+                    enabled_models,
+                    ask=ask,
+                    say=say,
+                )
+            else:
+                enabled_models = []
         entry: dict[str, Any] = {
             "enabled": enabled,
             "kind": kind,
@@ -856,9 +910,14 @@ def _run_ohmygame_setup_interactive(
             entry["base_url"] = base_url
         omg["providers"][new_id] = entry
 
-    # Stage 2D: Default models (pick from live `omg models` & sync via `omg config set gen.<media>`)
+    # Stage 2D: Default models (refresh live `omg models` after adding keys & sync via `omg config set gen.<media>`)
     say("\nDefault OhMyGame models (image required; language defaults to pick in chat session):")
-    live_media_models = probe.get("models") if isinstance(probe.get("models"), dict) else {}
+    live_media_models = dict(probe.get("models") if isinstance(probe.get("models"), dict) else {})
+    if keys_updated and omg_bin_live:
+        for cat in ohmygame_env.MEDIA_CATEGORIES:
+            mres = ohmygame_env.run_omg_json(omg_bin_live, ["models", cat], lan_address=omg["lan_address"])
+            if mres.get("ok"):
+                live_media_models[cat] = ohmygame_env._extract_list(mres.get("data"), "models", "items", cat)
     for cat, label in (
         ("image", "  Default Image model"),
         ("video", "  Default Video model (optional)"),
