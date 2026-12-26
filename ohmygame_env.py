@@ -685,9 +685,24 @@ def _extract_provider_id(item: dict[str, Any]) -> str:
 
 
 def _provider_is_configured(item: dict[str, Any]) -> bool:
-    for key in ("configured", "connected", "has_key", "hasKey", "ready"):
+    for key in (
+        "configured",
+        "connected",
+        "has_key",
+        "hasKey",
+        "keySet",
+        "hasApiKey",
+        "authenticated",
+        "hasAuth",
+        "signedIn",
+        "signed_in",
+        "ready",
+    ):
         if key in item:
             return bool(item[key])
+    for str_key in ("keySource", "authSource", "authType"):
+        if str(item.get(str_key) or "").strip():
+            return True
     status = str(item.get("status") or "").strip().lower()
     if status in {"ready", "connected", "configured", "ok", "active"}:
         return True

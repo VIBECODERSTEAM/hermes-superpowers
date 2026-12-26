@@ -957,8 +957,14 @@ def _run_ohmygame_setup_interactive(
         enabled = True
 
         say(f"\n  Configuring {kind} '{pid}':")
-        say(f"    Auth: 1) API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Keep/Skip  4) Disable '{pid}'")
-        auth_default = "3" if info.get("configured") else "1"
+        if info.get("configured"):
+            say(f"    [OK] Auth data / API key already exists for '{pid}'.")
+            say(f"    Auth: 1) Replace API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Keep existing auth (default)  4) Disable '{pid}'")
+            auth_default = "3"
+        else:
+            say(f"    [INFO] No auth data configured for '{pid}' yet.")
+            say(f"    Auth: 1) Enter API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Skip auth for now  4) Disable '{pid}'")
+            auth_default = "1"
         auth_choice = _safe_ask(ask, f"    Select [1/2/3/4] (default {auth_default}): ").strip() or auth_default
         if auth_choice == "4":
             enabled = False
