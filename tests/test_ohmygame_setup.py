@@ -1279,4 +1279,110 @@ def test_extract_media_models_parses_real_omg_beta_data_media_envelope(monkeypat
     assert google_hits == ["gemini-nano-banana-2.1", "gemini-3.1-flash-image"]
 
 
+def test_ohmygame_setup_uses_dedicated_pages_and_shared_provider_footer_when_use_menu_true(
+    fake_hermes_env, monkeypatch, tmp_path
+):
+    import _hermes
+    import cli
+    import ohmygame_env
+
+    fake_bash = tmp_path / "bash"
+    fake_bash.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / ".pi" / "agent"))
+    monkeypatch.setenv("OMG_HOME", str(tmp_path / ".ohmygame"))
+    monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: True)
+    monkeypatch.setattr(ohmygame_env, "set_omg_config_value", lambda _b, k, v: {"ok": True, "key": k, "value": v})
+    monkeypatch.setattr(_hermes, "has_menu", lambda: True)
+    monkeypatch.setattr(
+        ohmygame_env,
+        "probe_ohmygame_environment",
+        lambda _cfg: {
+            "cli_found": True,
+            "cli_path": "/usr/local/bin/omg",
+            "cli_version": "0.0.0-beta.6.3",
+            "shell_found": True,
+            "shell_path": str(fake_bash),
+            "shell_path_setting": str(fake_bash),
+            "shell_path_setting_source": str(tmp_path / ".pi" / "agent" / "settings.json"),
+            "shell_path_setting_valid": True,
+            "engine_running": True,
+            "engine_port": 35847,
+            "devices": [{"name": "pc"}],
+            "providers": [
+                {
+                    "id": "google",
+                    "name": "Google",
+                    "kind": "provider",
+                    "configured": True,
+                    "enabled": True,
+                    "capabilities": ["language"],
+                    "models": ["gemini-2.5-flash"],
+                },
+            ],
+            "models": {
+                "image": [{"provider": "gemini", "model": "gemini-nano-banana-3", "label": "gemini / gemini-nano-banana-3"}],
+                "video": [],
+                "3d": [],
+                "audio": [],
+            },
+            "plugins": [],
+            "account": {"signed_in": False},
+        },
+    )
+    monkeypatch.setattr(
+        ohmygame_env,
+        "run_omg_json",
+        lambda _bin, _args, **_kw: {"ok": False, "error": "use fallback"},
+    )
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+
+    menu_calls: list[tuple[str, str | None]] = []
+    checkbox_calls: list[tuple[str, str | None]] = []
+    # Menu order:
+    # 1) Stage 2A classification -> pick index 1 ("designed")
+    # 2) Stage 2C providers list -> pick index 0 ("google")
+    # 3) Stage 2C google auth -> pick index 2 ("Keep existing auth")
+    # 4) Stage 2C providers list -> pick last ("Done with providers")
+    # 5) Stage 2D Default Image -> pick index 0 (gemini-nano-banana-3)
+    # 6) Stage 2D Default Video -> pick index 0 (None/unset)
+    # 7) Stage 2D Default 3D -> pick index 0 (None/unset)
+    # 8) Stage 2D Default Audio -> pick index 0 (None/unset)
+    # 9) Stage 2D Default Language -> pick index 0 (gemini-2.5-flash or chat)
+    menu_returns = iter([1, 0, 2, 2, 0, 0, 0, 0, 0])
+
+    def _fake_menu(title, labels, default=0, search=None, footer=None):
+        menu_calls.append((title, footer))
+        return next(menu_returns)
+
+    # Checkbox order:
+    # 1) Stage 2C google models -> select index 1 (gemini-nano-banana-3)
+    # 2) Stage 2E plugins -> select index 0 (godot)
+    cb_returns = iter([[1], [0]])
+
+    def _fake_cb(title, labels, selected_indices=(), search=None, footer=None):
+        checkbox_calls.append((title, footer))
+        return next(cb_returns)
+
+    monkeypatch.setattr(_hermes, "menu", _fake_menu)
+    monkeypatch.setattr(_hermes, "checkbox_menu", _fake_cb)
+
+    answers = iter(["hermes-lan.local", "n"])
+    res = cli._run_ohmygame_setup_interactive({}, ask=lambda _p="": next(answers), say=lambda _s: None, use_menu=True)
+    assert res["default_classification"] == "designed"
+    assert res["providers"]["google"]["enabled_models"] == ["gemini-nano-banana-3"]
+    assert res["defaults"]["image"] == {"provider": "gemini", "model": "gemini-nano-banana-3"}
+    assert res["plugins"] == ["godot"]
+
+    # Every dedicated page carries a summary footer
+    assert all(footer and footer.strip() for _t, footer in menu_calls)
+    assert all(footer and footer.strip() for _t, footer in checkbox_calls)
+
+    # Provider list, provider auth, and model selection share the exact same footer
+    prov_footer = menu_calls[1][1]
+    assert menu_calls[2][1] == prov_footer
+    assert checkbox_calls[0][1] == prov_footer
+    assert prov_footer == cli._OMG_PROVIDERS_FOOTER
+
+
+
 

@@ -513,20 +513,53 @@ def _parse_ohmygame_model_slot(spec: str, *, allow_chat: bool = False) -> dict[s
     return {"provider": prov, "model": mod}
 
 
+_OMG_PROVIDERS_FOOTER = (
+    "Setting: OhMyGame Providers & Active Models (built-in OhMyGame agent).\n"
+    "Effect: Connects providers/gateways and enables language, image, video, 3D, and audio models. "
+    "Only models enabled here appear in Default Models."
+)
+
+_OMG_PLUGINS_CATALOG: tuple[str, ...] = (
+    "godot",
+    "unity",
+    "unreal",
+    "cocos",
+    "blender",
+    "aseprite",
+    "tiled",
+)
+
+
 def _prompt_model_checkboxes(
     title: str,
     available_models: list[str],
     selected_models: list[str],
     *,
     display_labels: dict[str, str] | None = None,
+    use_menu: bool = False,
+    footer: str | None = None,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
 ) -> list[str]:
-    """Interactive SSH-safe checkbox selector: toggle numbers/ranges, 'a'=all, 'n'=none, Enter=done."""
+    """Interactive checkbox selector (dedicated curses page when use_menu=True; SSH-safe fallback otherwise)."""
     ordered = list(dict.fromkeys([str(m).strip() for m in available_models if str(m).strip()]))
     if not ordered:
         return []
     labels = display_labels or {}
+    if use_menu and _hermes.has_menu():
+        shown_labels = [labels.get(m, m) for m in ordered]
+        pre_selected = [idx for idx, m in enumerate(ordered) if m in set(selected_models)]
+        picked_indices = _hermes.checkbox_menu(
+            title,
+            shown_labels,
+            pre_selected,
+            search=[f"{m} {labels.get(m, '')}" for m in ordered],
+            footer=footer,
+        )
+        if picked_indices is None:
+            return [m for m in ordered if m in set(selected_models)]
+        return [ordered[i] for i in picked_indices if 0 <= i < len(ordered)]
+
     selected = {m for m in selected_models if m in ordered}
     while True:
         say(f"\n    {title} ({len(selected)}/{len(ordered)} selected):")
@@ -576,16 +609,50 @@ def _prompt_model_table_picker(
     current: dict[str, str],
     *,
     allow_chat: bool = False,
+    use_menu: bool = False,
+    footer: str | None = None,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
 ) -> dict[str, str]:
-    """Select one ``provider/model`` from a numbered table (or 'm' manual, '0'/Enter none/chat)."""
+    """Select one ``provider/model`` from a numbered table (or dedicated curses page when use_menu=True)."""
     cur_prov = str(current.get("provider") or "").strip()
     cur_mod = str(current.get("model") or "").strip()
     cur_desc = f"{cur_prov}/{cur_mod}" if (cur_prov and cur_mod) else (
         cur_mod or ("pick in chat" if allow_chat else "none")
     )
     none_label = "Pick in OhMyGame chat session (default)" if allow_chat else "None / unset"
+
+    if use_menu and _hermes.has_menu():
+        menu_labels: list[str] = []
+        menu_vals: list[dict[str, str] | str] = []
+        default_idx = 0
+        for opt in options:
+            p = str(opt.get("provider") or "")
+            m = str(opt.get("model") or "")
+            lbl = str(opt.get("label") or m)
+            if p == cur_prov and m == cur_mod and cur_mod:
+                default_idx = len(menu_labels)
+            menu_labels.append(lbl)
+            menu_vals.append({"provider": p, "model": m})
+        menu_labels.append(none_label)
+        menu_vals.append({"provider": "", "model": ""})
+        if not cur_mod:
+            default_idx = len(menu_labels) - 1
+        menu_labels.append("Enter PROVIDER/MODEL manually...")
+        menu_vals.append("__manual__")
+        idx = _hermes.menu(
+            f"{title} [current: {cur_desc}]",
+            menu_labels,
+            default=default_idx,
+            footer=footer,
+        )
+        if idx is None:
+            return {"provider": cur_prov, "model": cur_mod} if cur_mod else {"provider": "", "model": ""}
+        picked_val = menu_vals[idx]
+        if picked_val == "__manual__":
+            return _prompt_ohmygame_model_slot(title, current, allow_chat=allow_chat, ask=ask)
+        return dict(picked_val)
+
     say(f"\n  {title} [current: {cur_desc}]:")
     if options:
         for idx, opt in enumerate(options, 1):
@@ -636,6 +703,7 @@ def _run_ohmygame_setup_interactive(
     *,
     ask: Callable[[str], str],
     say: Callable[[str], Any],
+    use_menu: bool = False,
 ) -> dict[str, Any]:
     """Walk through OhMyGame setup stages (CLI/shell, LAN, Providers + Gateways w/ Option A keys, Defaults, Plugins)."""
     omg = {
@@ -723,12 +791,32 @@ def _run_ohmygame_setup_interactive(
             else:
                 say(f"  [WARN] Could not update shellPath: {wres.get('error')}")
 
-    omg["default_classification"] = _prompt_choice(
-        "Default brainstorming routing classification",
-        omg["default_classification"],
-        config.OHMYGAME_CLASSIFICATIONS,
-        ask,
-    )
+    if use_menu and _hermes.has_menu():
+        cls_labels = [
+            "ask — Prompt after brainstorming for each project",
+            "designed — Enter OhMyGame graphical design stage first",
+            "non-designed — Skip OhMyGame and go straight to planning",
+        ]
+        cls_vals = ["ask", "designed", "non-designed"]
+        cls_default = cls_vals.index(omg["default_classification"]) if omg["default_classification"] in cls_vals else 0
+        cls_idx = _hermes.menu(
+            "Default brainstorming routing classification",
+            cls_labels,
+            default=cls_default,
+            footer=(
+                "Setting: Default Brainstorming Route.\n"
+                "Effect: Controls whether new projects enter the OhMyGame UI stage between brainstorming and planning."
+            ),
+        )
+        if cls_idx is not None:
+            omg["default_classification"] = cls_vals[cls_idx]
+    else:
+        omg["default_classification"] = _prompt_choice(
+            "Default brainstorming routing classification",
+            omg["default_classification"],
+            config.OHMYGAME_CLASSIFICATIONS,
+            ask,
+        )
 
     # Stage 2B: Trusted-LAN pairing (port auto-detected from OhMyGame; default 35847)
     lan_default = omg["lan_address"] or ohmygame_env.detect_lan_ip()
@@ -879,8 +967,9 @@ def _run_ohmygame_setup_interactive(
     }
     while True:
         pid_list = list(catalog.keys())
-        say("\n  Select a provider/gateway to configure:")
-        for idx, pid in enumerate(pid_list, 1):
+        row_labels: list[str] = []
+        row_actions: list[str] = []
+        for pid in pid_list:
             info = catalog[pid]
             kind = str(info.get("kind") or ("gateway" if pid in ohmygame_env.KNOWN_GATEWAY_IDS else "provider"))
             existing = omg["providers"].get(pid) or {}
@@ -894,12 +983,33 @@ def _run_ohmygame_setup_interactive(
                 summary = f" — {sel_count} selected, {dis_count} disabled - DONE" if tot_count else " - DONE"
             else:
                 summary = ""
-            say(f"    {idx:2d}) {pid} ({kind}){caps_str} [{auth_str}]{summary}")
-        say("     c) Add custom provider or gateway (Base URL + API key + fetch models)")
-        say("     0) Done with providers -> go to Default Models")
-        pick = _safe_ask(ask, "  Select option [0]: ").strip().lower() or "0"
-        if pick in {"0", "done", "next", "q"}:
-            break
+            row_labels.append(f"{pid} ({kind}){caps_str} [{auth_str}]{summary}")
+            row_actions.append(pid)
+
+        if use_menu and _hermes.has_menu():
+            menu_labels = [*row_labels, "Add custom provider or gateway (Base URL + API key + fetch models)", "Done with providers -> go to Default Models"]
+            menu_actions = [*row_actions, "__custom__", "__done__"]
+            sel_idx = _hermes.menu(
+                "OhMyGame Providers & Gateways",
+                menu_labels,
+                default=len(menu_labels) - 1,
+                footer=_OMG_PROVIDERS_FOOTER,
+            )
+            if sel_idx is None:
+                break
+            action = menu_actions[sel_idx]
+            if action == "__done__":
+                break
+            pick = "c" if action == "__custom__" else str(pid_list.index(action) + 1)
+        else:
+            say("\n  Select a provider/gateway to configure:")
+            for idx, rlabel in enumerate(row_labels, 1):
+                say(f"    {idx:2d}) {rlabel}")
+            say("     c) Add custom provider or gateway (Base URL + API key + fetch models)")
+            say("     0) Done with providers -> go to Default Models")
+            pick = _safe_ask(ask, "  Select option [0]: ").strip().lower() or "0"
+            if pick in {"0", "done", "next", "q"}:
+                break
         if pick == "c":
             new_id = _safe_ask(ask, "    Provider/gateway name (e.g. ollama, litellm, my-relay): ").strip()
             if not new_id:
@@ -933,6 +1043,8 @@ def _run_ohmygame_setup_interactive(
                     f"Enabled models for '{new_id}'",
                     discovered,
                     [],
+                    use_menu=use_menu,
+                    footer=_OMG_PROVIDERS_FOOTER,
                     ask=ask,
                     say=say,
                 )
@@ -998,16 +1110,45 @@ def _run_ohmygame_setup_interactive(
         available_models = list(dict.fromkeys([*combined_models, *enabled_models]))
         enabled = True
 
-        say(f"\n  Configuring {kind} '{pid}':")
-        if info.get("configured"):
-            say(f"    [OK] Auth data / API key already exists for '{pid}'.")
-            say(f"    Auth: 1) Replace API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Keep existing auth (default)  4) Disable '{pid}'")
-            auth_default = "3"
+        if use_menu and _hermes.has_menu():
+            if info.get("configured"):
+                auth_menu_labels = [
+                    "Replace API key (masked)",
+                    "OAuth/cloud login (`omg provider login`)",
+                    "Keep existing auth (default)",
+                    f"Disable '{pid}'",
+                ]
+                auth_default_idx = 2
+                auth_title = f"Configuring {kind} '{pid}' — auth already exists"
+            else:
+                auth_menu_labels = [
+                    "Enter API key (masked)",
+                    "OAuth/cloud login (`omg provider login`)",
+                    "Skip auth for now",
+                    f"Disable '{pid}'",
+                ]
+                auth_default_idx = 0
+                auth_title = f"Configuring {kind} '{pid}' — no auth yet"
+            aidx = _hermes.menu(
+                auth_title,
+                auth_menu_labels,
+                default=auth_default_idx,
+                footer=_OMG_PROVIDERS_FOOTER,
+            )
+            if aidx is None:
+                continue
+            auth_choice = str(aidx + 1)
         else:
-            say(f"    [INFO] No auth data configured for '{pid}' yet.")
-            say(f"    Auth: 1) Enter API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Skip auth for now  4) Disable '{pid}'")
-            auth_default = "1"
-        auth_choice = _safe_ask(ask, f"    Select [1/2/3/4] (default {auth_default}): ").strip() or auth_default
+            say(f"\n  Configuring {kind} '{pid}':")
+            if info.get("configured"):
+                say(f"    [OK] Auth data / API key already exists for '{pid}'.")
+                say(f"    Auth: 1) Replace API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Keep existing auth (default)  4) Disable '{pid}'")
+                auth_default = "3"
+            else:
+                say(f"    [INFO] No auth data configured for '{pid}' yet.")
+                say(f"    Auth: 1) Enter API key (masked)  2) OAuth/cloud login (`omg provider login`)  3) Skip auth for now  4) Disable '{pid}'")
+                auth_default = "1"
+            auth_choice = _safe_ask(ask, f"    Select [1/2/3/4] (default {auth_default}): ").strip() or auth_default
         if auth_choice == "4":
             enabled = False
             enabled_models = []
@@ -1068,6 +1209,8 @@ def _run_ohmygame_setup_interactive(
                     available_models,
                     enabled_models,
                     display_labels=combined_labels,
+                    use_menu=use_menu,
+                    footer=_OMG_PROVIDERS_FOOTER,
                     ask=ask,
                     say=say,
                 )
@@ -1134,6 +1277,12 @@ def _run_ohmygame_setup_interactive(
             label,
             cat_options,
             omg["defaults"][cat],
+            use_menu=use_menu,
+            footer=(
+                f"Setting: {label} (synced via `omg config set gen.{cat}`).\n"
+                "Effect: Sets the default model used for generation in OhMyGame. "
+                "Only models enabled in Providers are listed here."
+            ),
             ask=ask,
             say=say,
         )
@@ -1158,19 +1307,39 @@ def _run_ohmygame_setup_interactive(
         lang_options,
         omg["defaults"]["language"],
         allow_chat=True,
+        use_menu=use_menu,
+        footer=(
+            "Setting: Default Language Model for the built-in OhMyGame agent.\n"
+            "Effect: Optional default chat model; choose 'Pick in OhMyGame chat session' to switch models inside chat."
+        ),
         ask=ask,
         say=say,
     )
 
-    # Stage 2E: Engine/tool plugins (optional; auto-detect binaries without prompting for unknown paths)
-    say("\nEngine / Tool plugins (optional, e.g. godot, unity, unreal, cocos, blender, aseprite, tiled):")
-    plugins_default = ",".join(omg["plugins"])
-    plugins_raw = _safe_ask(ask, f"  Desired plugins (comma-separated, 'none' to clear) [{plugins_default}]: ").strip()
-    if plugins_raw:
-        if plugins_raw.lower() in {"none", "-"}:
-            omg["plugins"] = []
-        else:
-            omg["plugins"] = [p.strip() for p in plugins_raw.split(",") if p.strip()]
+    # Stage 2E: Engine/tool plugins (optional; dedicated checkbox page when use_menu=True, auto-detect binaries)
+    if use_menu and _hermes.has_menu():
+        plugin_choices = list(dict.fromkeys([*_OMG_PLUGINS_CATALOG, *omg["plugins"]]))
+        pre_plug = [idx for idx, p in enumerate(plugin_choices) if p in set(omg["plugins"])]
+        picked_plug = _hermes.checkbox_menu(
+            "Engine / Tool plugins (optional)",
+            plugin_choices,
+            pre_plug,
+            footer=(
+                "Setting: Optional Game Engine & Tool Plugins.\n"
+                "Effect: Tracks selected plugins in `superpowers doctor` and auto-detects binaries on PATH."
+            ),
+        )
+        if picked_plug is not None:
+            omg["plugins"] = [plugin_choices[i] for i in picked_plug if 0 <= i < len(plugin_choices)]
+    else:
+        say("\nEngine / Tool plugins (optional, e.g. godot, unity, unreal, cocos, blender, aseprite, tiled):")
+        plugins_default = ",".join(omg["plugins"])
+        plugins_raw = _safe_ask(ask, f"  Desired plugins (comma-separated, 'none' to clear) [{plugins_default}]: ").strip()
+        if plugins_raw:
+            if plugins_raw.lower() in {"none", "-"}:
+                omg["plugins"] = []
+            else:
+                omg["plugins"] = [p.strip() for p in plugins_raw.split(",") if p.strip()]
     live_plugins_map = {
         str(p.get("name") or p.get("id") or "").strip().lower(): p
         for p in (probe.get("plugins") or [])
@@ -1529,13 +1698,27 @@ def run_setup(
             )
 
             omg_cur = dict(sp_cur.get("ohmygame") or {})
-            enable_omg = _prompt_bool(
-                "Enable OhMyGame graphical design stage (ohmygame-design)?",
-                bool(omg_cur.get("enabled", False)),
-                ask,
-            )
+            if use_menu and _hermes.has_menu():
+                en_idx = _hermes.menu(
+                    "Enable OhMyGame graphical design stage (ohmygame-design)?",
+                    ["Yes — configure OhMyGame now", "No — skip OhMyGame stage"],
+                    default=0 if bool(omg_cur.get("enabled", False)) else 1,
+                    footer=(
+                        "Setting: OhMyGame Design Stage.\n"
+                        "Effect: Adds an interactive graphical design step between brainstorming and planning."
+                    ),
+                )
+                enable_omg = (en_idx == 0) if en_idx is not None else bool(omg_cur.get("enabled", False))
+            else:
+                enable_omg = _prompt_bool(
+                    "Enable OhMyGame graphical design stage (ohmygame-design)?",
+                    bool(omg_cur.get("enabled", False)),
+                    ask,
+                )
             if enable_omg:
-                sp_updates["ohmygame"] = _run_ohmygame_setup_interactive(omg_cur, ask=ask, say=say)
+                sp_updates["ohmygame"] = _run_ohmygame_setup_interactive(
+                    omg_cur, ask=ask, say=say, use_menu=use_menu
+                )
             else:
                 omg_disabled = dict(omg_cur)
                 omg_disabled["enabled"] = False

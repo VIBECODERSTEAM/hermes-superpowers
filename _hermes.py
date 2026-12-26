@@ -681,6 +681,138 @@ def menu(
     return None if index < 0 else int(index)
 
 
+def checkbox_menu(
+    title: str,
+    labels: list[str],
+    selected_indices: list[int] | set[int] = (),
+    search: list[str] | None = None,
+    footer: str | None = None,
+) -> list[int] | None:
+    """Hermes's curses multi-select checkbox page (SPACE toggle, ENTER done, `/` filter) with bottom footer.
+
+    Returns sorted selected indices, or ``None`` if cancelled (or if curses helpers are unavailable).
+    """
+    import sys
+    import textwrap
+    from hermes_cli import curses_ui
+
+    required = (
+        "_run_curses_menu",
+        "_draw_title_and_hint",
+        "_draw_plain_row",
+        "_draw_radio_item",
+        "_search_hint",
+        "_addnstr",
+        "NAV_SELECT",
+        "NAV_TOGGLE",
+    )
+    if not all(hasattr(curses_ui, attr) for attr in required):
+        return None
+
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+    n = len(labels)
+    if n == 0:
+        return []
+    selected: set[int] = {int(i) for i in selected_indices if 0 <= int(i) < n}
+    all_idx = n
+    none_idx = n + 1
+    row_labels = [*labels, "Select all", "Deselect all"]
+    search_list = [*(list(search) if search is not None else list(labels)), "select all", "deselect all"]
+    footer_text = (footer or "").strip()
+    raw_lines = [line.strip() for line in footer_text.splitlines() if line.strip()]
+
+    def _wrapped_footer(max_x: int) -> list[str]:
+        width = max(20, max_x - 4)
+        wrapped: list[str] = []
+        for line in raw_lines:
+            wrapped.extend(textwrap.wrap(line, width=width) or [""])
+        return wrapped
+
+    def _draw_header(stdscr, max_y, max_x, search=None, back_enabled=False):
+        hint = curses_ui._search_hint(search, True, "SPACE toggle • ENTER done", "ESC cancel", back_enabled)
+        header_title = f"{title} ({len(selected)}/{n} selected)"
+        curses_ui._draw_title_and_hint(stdscr, header_title, hint, max_x, hint_row=1)
+        return 3
+
+    def _draw_row(stdscr, y, i, is_cursor, max_x):
+        arrow = "→" if is_cursor else " "
+        if i == all_idx:
+            prefix = f" {arrow} [+] "
+        elif i == none_idx:
+            prefix = f" {arrow} [-] "
+        else:
+            box = "x" if i in selected else " "
+            prefix = f" {arrow} [{box}] "
+        curses_ui._draw_plain_row(stdscr, y, prefix, max_x, is_cursor=is_cursor)
+        curses_ui._draw_radio_item(stdscr, y, len(prefix), row_labels[i], max_x, is_cursor=is_cursor)
+
+    def _draw_footer(stdscr, max_y, max_x):
+        import curses
+
+        if not raw_lines:
+            return
+        lines = _wrapped_footer(max_x)
+        max_footer = max(0, max_y - 7)
+        visible = lines[:max_footer]
+        if not visible:
+            return
+        start_y = max(4, max_y - len(visible) - 1)
+        for offset, line in enumerate(visible):
+            y = start_y + offset
+            if y < max_y - 1:
+                curses_ui._addnstr(stdscr, y, 2, line, max_x - 3, curses.A_DIM)
+
+    def _on_action(action, cursor):
+        if action == curses_ui.NAV_TOGGLE:
+            if cursor == all_idx:
+                selected.update(range(n))
+            elif cursor == none_idx:
+                selected.clear()
+            elif 0 <= cursor < n:
+                if cursor in selected:
+                    selected.remove(cursor)
+                else:
+                    selected.add(cursor)
+            return None
+        if action == curses_ui.NAV_SELECT:
+            if cursor == all_idx:
+                selected.update(range(n))
+                return None
+            if cursor == none_idx:
+                selected.clear()
+                return None
+            return sorted(selected)
+        return None
+
+    reserve_rows = min(8, len(raw_lines) + 3) if raw_lines else 2
+    result = curses_ui._run_curses_menu(
+        initial_cursor=0,
+        item_count=len(row_labels),
+        draw_header=_draw_header,
+        draw_row=_draw_row,
+        on_action=_on_action,
+        reserve_bottom=reserve_rows,
+        draw_footer=_draw_footer,
+        extra_color_pairs=True,
+        fallback=lambda: None,
+        cancel_value=None,
+        searchable=True,
+        search_labels=search_list,
+    )
+    curses_ui.flush_stdin()
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+    if result is None:
+        return None
+    return sorted({int(i) for i in result if 0 <= int(i) < n})
+
+
 def explicit_cli_profile() -> str | None:
     """Return profile explicitly requested via ``-p`` / ``--profile``, or None when omitted."""
     try:
