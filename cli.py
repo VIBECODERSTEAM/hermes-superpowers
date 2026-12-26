@@ -697,6 +697,7 @@ def _run_ohmygame_setup_interactive(
                 elif pres.get("text"):
                     say(f"\n  {pres['text']}")
                 _safe_ask(ask, "  Press Enter after opening the link in your browser to verify (or Enter to skip): ")
+                say("  Checking paired devices...")
                 refreshed = ohmygame_env.list_lan_devices(str(probe["cli_path"]), lan_address=omg["lan_address"])
                 if refreshed:
                     say(f"  [OK] Paired LAN devices verified: {len(refreshed)}")

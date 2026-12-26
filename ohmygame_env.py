@@ -18,7 +18,7 @@ except ImportError:
     import state
 
 OHMYGAME_DOCS_URL = "https://www.ohmygame.ai/docs"
-DEFAULT_BROWSER_PORT = 48121
+DEFAULT_BROWSER_PORT = 35847
 DEFAULT_IDLE_TIMEOUT = 0
 MEDIA_CATEGORIES: tuple[str, ...] = ("image", "video", "3d", "audio")
 ALL_MODEL_CATEGORIES: tuple[str, ...] = ("language", "image", "video", "3d", "audio")
@@ -361,7 +361,7 @@ def list_lan_devices(
     omg_bin: str,
     *,
     lan_address: str = "",
-    timeout_s: float = 8.0,
+    timeout_s: float = 5.0,
 ) -> list[dict[str, Any]]:
     """Query ``omg device list --json`` and return paired LAN device entries."""
     dev = run_omg_json(omg_bin, ["device", "list"], timeout_s=timeout_s, lan_address=lan_address)
