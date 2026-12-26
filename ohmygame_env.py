@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -422,13 +423,41 @@ def set_provider_url(
     return {"ok": True, "provider": prov, "url": str(url or "").strip()}
 
 
+def parse_auth_respond_prompt(output: str) -> dict[str, Any] | None:
+    """Parse ``Reply with: omg provider auth-respond <op_id> <prompt_id> <value>`` from omg output."""
+    text = str(output or "")
+    m = re.search(r"auth-respond\s+([0-9a-zA-Z_-]+)\s+([0-9a-zA-Z_-]+)", text)
+    if not m:
+        return None
+    op_id, prompt_id = m.group(1), m.group(2)
+    options: list[tuple[str, str]] = []
+    opt_line = re.search(r"Options:\s*(.+)", text)
+    if opt_line:
+        raw_opts = opt_line.group(1).strip().rstrip(".")
+        for part in raw_opts.split(","):
+            pm = re.match(r"\s*([a-zA-Z0-9_.-]+)\s*\((.+)\)", part)
+            if pm:
+                options.append((pm.group(1).strip(), pm.group(2).strip()))
+            else:
+                tok = part.strip()
+                if tok:
+                    options.append((tok, tok))
+    return {
+        "op_id": op_id,
+        "prompt_id": prompt_id,
+        "options": options,
+        "text": text.strip(),
+    }
+
+
 def run_provider_login(
     omg_bin: str,
     provider_id: str,
     *,
     method: str = "",
+    timeout_s: float = 60.0,
 ) -> dict[str, Any]:
-    """Run interactive ``omg provider login <provider>`` inheriting the user's SSH terminal."""
+    """Run ``omg provider login <provider>`` and detect multi-step ``auth-respond`` prompts."""
     prov = str(provider_id or "").strip()
     if not prov:
         return {"ok": False, "error": "Provider ID is required."}
@@ -436,12 +465,82 @@ def run_provider_login(
     if method:
         argv.extend(["--method", method])
     try:
-        proc = subprocess.run(argv, shell=False, env=_headless_env())
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg provider login timed out after {timeout_s:g}s"}
     except OSError as exc:
         return {"ok": False, "error": str(exc)[:240]}
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    pending = parse_auth_respond_prompt(combined)
+    if pending:
+        return {
+            "ok": False,
+            "pending_auth": True,
+            "provider": prov,
+            "text": combined,
+            **pending,
+        }
     if proc.returncode != 0:
-        return {"ok": False, "returncode": proc.returncode, "error": f"Login exited with code {proc.returncode}"}
-    return {"ok": True, "provider": prov}
+        err = combined or f"Login exited with code {proc.returncode}"
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240], "text": combined}
+    return {"ok": True, "provider": prov, "text": combined}
+
+
+def respond_provider_auth(
+    omg_bin: str,
+    op_id: str,
+    prompt_id: str,
+    value: str,
+    *,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Answer an active prompt from ``omg provider login`` via ``omg provider auth-respond``."""
+    try:
+        proc = subprocess.run(
+            [omg_bin, "provider", "auth-respond", str(op_id), str(prompt_id), str(value)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"omg provider auth-respond timed out after {timeout_s:g}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:240]}
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    pending = parse_auth_respond_prompt(combined)
+    if pending:
+        return {"ok": False, "pending_auth": True, "text": combined, **pending}
+    if proc.returncode != 0:
+        err = combined or f"auth-respond exited with code {proc.returncode}"
+        return {"ok": False, "returncode": proc.returncode, "error": err[:240], "text": combined}
+    return {"ok": True, "text": combined}
+
+
+def cancel_provider_auth(omg_bin: str, op_id: str, *, timeout_s: float = 10.0) -> None:
+    """Best-effort cancellation of an in-progress ``omg provider login`` operation."""
+    try:
+        subprocess.run(
+            [omg_bin, "provider", "auth-cancel", str(op_id)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            shell=False,
+            env=_headless_env(),
+        )
+    except Exception:
+        pass
 
 
 def fetch_provider_models(

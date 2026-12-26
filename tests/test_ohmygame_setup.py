@@ -1518,6 +1518,27 @@ def test_stage_2e_waits_for_godot_binary_before_installing_omg_plugin(
     assert "Install OhMyGame plugin 'godot'?" in [t for t, _f in menu_titles]
 
 
+def test_parse_auth_respond_prompt_handles_real_openai_codex_output():
+    import ohmygame_env
+
+    sample = (
+        "Select OpenAI Codex login method: Options: browser (Browser login (default)), "
+        "device_code (Device code login (headless)).\n"
+        "Reply with: omg provider auth-respond 4290f8d8-5c8b-4244-91fc-3d600d3c6d88 "
+        "6b2c77bc-1d30-4ada-b171-13cdefd51a1f <value>"
+    )
+    parsed = ohmygame_env.parse_auth_respond_prompt(sample)
+    assert parsed is not None
+    assert parsed["op_id"] == "4290f8d8-5c8b-4244-91fc-3d600d3c6d88"
+    assert parsed["prompt_id"] == "6b2c77bc-1d30-4ada-b171-13cdefd51a1f"
+    assert parsed["options"] == [
+        ("browser", "Browser login (default)"),
+        ("device_code", "Device code login (headless)"),
+    ]
+    assert ohmygame_env.parse_auth_respond_prompt("All done!") is None
+
+
+
 
 
 

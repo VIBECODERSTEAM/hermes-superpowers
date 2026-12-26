@@ -1245,20 +1245,84 @@ def _run_ohmygame_setup_interactive(
                     say(f"    [INFO] `omg` binary unavailable; run later: omg provider key {pid} \"<API_KEY>\"")
                 secret = ""
             elif auth_choice == "2" and omg_bin_live:
-                if use_menu and _hermes.has_menu():
-                    say(f"\n  Running: omg provider login {pid} ...")
                 lres = ohmygame_env.run_provider_login(omg_bin_live, pid)
+                # Handle OhMyGame's multi-step `omg provider auth-respond <op_id> <prompt_id> <value>` flow
+                for _step in range(5):
+                    if not lres.get("pending_auth"):
+                        break
+                    op_id = str(lres.get("op_id") or "")
+                    prompt_id = str(lres.get("prompt_id") or "")
+                    prompt_text = str(lres.get("text") or "").strip()
+                    opts = list(lres.get("options") or [])
+                    chosen_val: str | None = None
+                    if opts and use_menu and _hermes.has_menu():
+                        opt_labels = [f"{val} — {desc}" if desc != val else val for val, desc in opts]
+                        opt_labels.append("Cancel login")
+                        oidx = _hermes.menu(
+                            f"Login step for '{pid}'",
+                            opt_labels,
+                            default=len(opts) - 1 if any(v == "device_code" for v, _d in opts) else 0,
+                            footer=prompt_text,
+                        )
+                        if oidx is None or oidx == len(opts):
+                            ohmygame_env.cancel_provider_auth(omg_bin_live, op_id)
+                            lres = {"ok": False, "error": "Login cancelled."}
+                            break
+                        chosen_val = opts[oidx][0]
+                    elif use_menu and _hermes.has_menu():
+                        entered = _hermes.text_prompt(
+                            f"Login reply for '{pid}'",
+                            default="",
+                            footer=prompt_text,
+                        )
+                        if entered is None:
+                            ohmygame_env.cancel_provider_auth(omg_bin_live, op_id)
+                            lres = {"ok": False, "error": "Login cancelled."}
+                            break
+                        chosen_val = entered
+                    else:
+                        say(f"\n  {prompt_text}")
+                        chosen_val = _safe_ask(ask, f"    Reply for '{pid}' (blank to cancel): ").strip()
+                        if not chosen_val:
+                            ohmygame_env.cancel_provider_auth(omg_bin_live, op_id)
+                            lres = {"ok": False, "error": "Login cancelled."}
+                            break
+                    lres = ohmygame_env.respond_provider_auth(omg_bin_live, op_id, prompt_id, chosen_val)
+
                 if lres.get("ok"):
-                    keys_updated = True
-                    refreshed_auth = True
-                    info["configured"] = True
-                    fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)
-                    if fres.get("ok") and fres.get("models"):
-                        lang_models = list(fres["models"])
-                        info["models"] = list(lang_models)
-                    elif not fres.get("ok"):
-                        fetch_err = str(fres.get("error") or "")
-                    say(f"    [OK] Signed in to '{pid}'.")
+                    # Verify real provider status from `omg provider list --json` instead of trusting exit code 0 alone
+                    check_prov = ohmygame_env.run_omg_json(omg_bin_live, ["provider", "list"], lan_address=omg["lan_address"])
+                    verified_set = False
+                    if check_prov.get("ok"):
+                        for pitem in ohmygame_env._extract_list(check_prov.get("data"), "providers", "items"):
+                            if ohmygame_env._extract_provider_id(pitem) == pid:
+                                verified_set = ohmygame_env._provider_is_configured(pitem)
+                                break
+                    else:
+                        verified_set = True
+                    if verified_set:
+                        keys_updated = True
+                        refreshed_auth = True
+                        info["configured"] = True
+                        fres = ohmygame_env.fetch_provider_models(omg_bin_live, provider_id=pid, refresh=True)
+                        if fres.get("ok") and fres.get("models"):
+                            lang_models = list(fres["models"])
+                            info["models"] = list(lang_models)
+                        elif not fres.get("ok"):
+                            fetch_err = str(fres.get("error") or "")
+                        say(f"    [OK] Signed in to '{pid}'.")
+                    else:
+                        msg = str(lres.get("text") or "Finish the login step, then check again.")
+                        if use_menu and _hermes.has_menu():
+                            _hermes.menu(
+                                f"Login for '{pid}' is not complete yet",
+                                ["Back to Providers list"],
+                                default=0,
+                                footer=f"{msg}\n{_OMG_PROVIDERS_FOOTER}",
+                            )
+                        else:
+                            say(f"    [WARN] Login for '{pid}' is not complete yet:\n{msg}")
+                        continue
                 else:
                     err_msg = str(lres.get("error") or "Login failed.")
                     extra_hint = (
