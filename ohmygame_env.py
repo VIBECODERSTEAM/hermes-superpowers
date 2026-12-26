@@ -479,10 +479,16 @@ def fetch_provider_models(
     if isinstance(raw_data, list):
         raw_list = raw_data
     elif isinstance(raw_data, dict):
-        raw_list = raw_data.get("models") or raw_data.get("items") or raw_data.get("data") or []
+        for key in ("models", "items", "data", "discoveredModels", "catalog", "list", "available"):
+            cand = raw_data.get(key)
+            if isinstance(cand, list):
+                raw_list = cand
+                break
+        if raw_list is None:
+            raw_list = []
     if isinstance(raw_list, list):
         for item in raw_list:
-            mid = str(item.get("id") or item.get("name") or "") if isinstance(item, dict) else str(item or "")
+            mid = str(item.get("id") or item.get("model") or item.get("name") or "") if isinstance(item, dict) else str(item or "")
             mid = mid.strip()
             if mid and mid not in models:
                 models.append(mid)

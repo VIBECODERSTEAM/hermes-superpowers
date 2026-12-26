@@ -646,7 +646,7 @@ def _prompt_model_table_picker(
             footer=footer,
         )
         if idx is None:
-            return {"provider": cur_prov, "model": cur_mod} if cur_mod else {"provider": "", "model": ""}
+            raise SetupCancelled()
         picked_val = menu_vals[idx]
         if picked_val == "__manual__":
             return _prompt_ohmygame_model_slot(
@@ -821,8 +821,9 @@ def _run_ohmygame_setup_interactive(
                 "Effect: Controls whether new projects enter the OhMyGame UI stage between brainstorming and planning."
             ),
         )
-        if cls_idx is not None:
-            omg["default_classification"] = cls_vals[cls_idx]
+        if cls_idx is None:
+            raise SetupCancelled()
+        omg["default_classification"] = cls_vals[cls_idx]
     else:
         omg["default_classification"] = _prompt_choice(
             "Default brainstorming routing classification",
@@ -842,7 +843,9 @@ def _run_ohmygame_setup_interactive(
                 "Effect: Used to build the OhMyGame browser URL and LAN pairing link on your local network."
             ),
         )
-        omg["lan_address"] = lan_default if lan_entered is None else (lan_entered or lan_default)
+        if lan_entered is None:
+            raise SetupCancelled()
+        omg["lan_address"] = lan_entered or lan_default
     else:
         omg["lan_address"] = _prompt_str(
             "Trusted-LAN host/IP for browser pairing (OMG_LAN_ADDRESS)",
@@ -894,6 +897,8 @@ def _run_ohmygame_setup_interactive(
                         "Effect: Pairs your PC browser to the OhMyGame web UI over trusted LAN HTTP."
                     ),
                 )
+                if pidx is None:
+                    raise SetupCancelled()
                 want_pair = (pidx == 1)
             else:
                 say(f"  [OK] Paired LAN devices: {dev_count}")
@@ -909,6 +914,8 @@ def _run_ohmygame_setup_interactive(
                         "Effect: Generates a 5-minute LAN pairing link to open OhMyGame in your browser."
                     ),
                 )
+                if pidx is None:
+                    raise SetupCancelled()
                 want_pair = (pidx == 0)
             else:
                 say("  [INFO] No paired LAN devices yet.")
@@ -1044,7 +1051,7 @@ def _run_ohmygame_setup_interactive(
                 footer=_OMG_PROVIDERS_FOOTER,
             )
             if sel_idx is None:
-                break
+                raise SetupCancelled()
             action = menu_actions[sel_idx]
             if action == "__done__":
                 break
@@ -1202,6 +1209,7 @@ def _run_ohmygame_setup_interactive(
             enabled_models = []
         else:
             refreshed_auth = False
+            fetch_err = ""
             if auth_choice == "1":
                 if use_menu and _hermes.has_menu():
                     entered_key = _hermes.text_prompt(
@@ -1224,6 +1232,8 @@ def _run_ohmygame_setup_interactive(
                             lang_models = list(fres["models"])
                             info["models"] = list(lang_models)
                             say(f"    [OK] Fetched {len(lang_models)} language model(s) from '{pid}'.")
+                        elif not fres.get("ok"):
+                            fetch_err = str(fres.get("error") or "")
                     else:
                         say(f"    [WARN] Failed to save key for '{pid}': {kres.get('error')}")
                 elif secret:
@@ -1241,6 +1251,8 @@ def _run_ohmygame_setup_interactive(
                     if fres.get("ok") and fres.get("models"):
                         lang_models = list(fres["models"])
                         info["models"] = list(lang_models)
+                    elif not fres.get("ok"):
+                        fetch_err = str(fres.get("error") or "")
                     say(f"    [OK] Signed in to '{pid}'.")
                 else:
                     err_msg = str(lres.get("error") or "Login failed.")
@@ -1272,6 +1284,8 @@ def _run_ohmygame_setup_interactive(
                 if fres.get("ok") and fres.get("models"):
                     lang_models = list(fres["models"])
                     info["models"] = list(lang_models)
+                elif not fres.get("ok"):
+                    fetch_err = str(fres.get("error") or "")
 
             if refreshed_auth and omg_bin_live:
                 live_media_models = ohmygame_env.fetch_all_media_models(
@@ -1299,6 +1313,21 @@ def _run_ohmygame_setup_interactive(
                     ask=ask,
                     say=say,
                 )
+            else:
+                reason = fetch_err or f"`omg provider fetch-models --provider {pid} --refresh --json` returned 0 models."
+                if use_menu and _hermes.has_menu():
+                    _hermes.menu(
+                        f"No models returned for '{pid}'",
+                        ["Back to Providers list"],
+                        default=0,
+                        footer=(
+                            f"Reason: {reason}\n"
+                            f"Check in SSH: omg provider fetch-models --provider {pid} --refresh --json\n"
+                            + _OMG_PROVIDERS_FOOTER
+                        ),
+                    )
+                else:
+                    say(f"    [WARN] No models returned for '{pid}': {reason}")
 
         total_models_by_pid[pid] = len(available_models)
         entry = {
@@ -1414,8 +1443,9 @@ def _run_ohmygame_setup_interactive(
                 "Effect: Tracks selected plugins in `superpowers doctor` and auto-detects binaries on PATH."
             ),
         )
-        if picked_plug is not None:
-            omg["plugins"] = [plugin_choices[i] for i in picked_plug if 0 <= i < len(plugin_choices)]
+        if picked_plug is None:
+            raise SetupCancelled()
+        omg["plugins"] = [plugin_choices[i] for i in picked_plug if 0 <= i < len(plugin_choices)]
     else:
         say("\nEngine / Tool plugins (optional, e.g. godot, unity, unreal, cocos, blender, aseprite, tiled):")
         plugins_default = ",".join(omg["plugins"])
@@ -1467,6 +1497,8 @@ def _run_ohmygame_setup_interactive(
                         f"The OhMyGame '{pname}' plugin will only be installed after '{pname}' itself is detected."
                     ),
                 )
+                if widx is None:
+                    raise SetupCancelled()
                 if widx != 0:
                     break
                 found_bin = _find_plugin_bin(pl_low)
@@ -1824,7 +1856,9 @@ def run_setup(
                         "Effect: After this many failed code reviews on a card, Mom takes over with advice."
                     ),
                 )
-                if w_raw is not None and w_raw.isdigit() and int(w_raw) >= 1:
+                if w_raw is None:
+                    raise SetupCancelled()
+                if w_raw.isdigit() and int(w_raw) >= 1:
                     sp_updates["worker_review_failures_before_mom"] = int(w_raw)
                 else:
                     sp_updates["worker_review_failures_before_mom"] = w_def
@@ -1839,7 +1873,9 @@ def run_setup(
                         "Effect: Pauses the card for human review if it fails again this many times after Mom advice."
                     ),
                 )
-                if m_raw is not None and m_raw.isdigit() and int(m_raw) >= 1:
+                if m_raw is None:
+                    raise SetupCancelled()
+                if m_raw.isdigit() and int(m_raw) >= 1:
                     sp_updates["mom_failures_after_advice_before_human"] = int(m_raw)
                 else:
                     sp_updates["mom_failures_after_advice_before_human"] = m_def
@@ -1855,7 +1891,9 @@ def run_setup(
                         "Effect: When enabled, holds the next DeepSeek worker card during weekday peak windows."
                     ),
                 )
-                sp_updates["deepseek_offpeak_only"] = (ds_idx == 1) if ds_idx is not None else ds_def
+                if ds_idx is None:
+                    raise SetupCancelled()
+                sp_updates["deepseek_offpeak_only"] = (ds_idx == 1)
 
                 vg_vals = ("auto", "on", "off")
                 vg_def = str(sp_cur["calling_mom_verify_gate"])
@@ -1873,7 +1911,9 @@ def run_setup(
                         "Effect: Avoids duplicate verification runs when calling-mom already checks the card."
                     ),
                 )
-                sp_updates["calling_mom_verify_gate"] = vg_vals[vg_idx] if vg_idx is not None else vg_def
+                if vg_idx is None:
+                    raise SetupCancelled()
+                sp_updates["calling_mom_verify_gate"] = vg_vals[vg_idx]
             else:
                 try:
                     sys.stdout.flush()
@@ -1915,7 +1955,9 @@ def run_setup(
                         "Effect: Adds an interactive graphical design step between brainstorming and planning."
                     ),
                 )
-                enable_omg = (en_idx == 0) if en_idx is not None else bool(omg_cur.get("enabled", False))
+                if en_idx is None:
+                    raise SetupCancelled()
+                enable_omg = (en_idx == 0)
             else:
                 enable_omg = _prompt_bool(
                     "Enable OhMyGame graphical design stage (ohmygame-design)?",
