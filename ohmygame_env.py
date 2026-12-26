@@ -765,6 +765,9 @@ def probe_ohmygame_environment(omg_cfg: dict[str, Any] | None = None) -> dict[st
     cfg_port = int(cfg.get("browser_port") or 0)
     eff_port = cfg_port or int(probe.get("engine_port") or 0)
     probe["port_open"] = check_tcp_port(lan_addr, eff_port) if (lan_addr and eff_port) else False
+    probe["local_port_open"] = (
+        True if probe["port_open"] else (check_tcp_port("127.0.0.1", eff_port) if eff_port else False)
+    )
 
     return probe
 
@@ -869,6 +872,11 @@ def format_doctor_report(
         if "port_open" in probe:
             if probe["port_open"]:
                 lines.append(f"[OK]   OhMyGame browser URL listening: http://{lan}:{eff_port}/p/<project>")
+            elif probe.get("local_port_open"):
+                lines.append(
+                    f"[INFO] OhMyGame engine listening on 127.0.0.1:{eff_port} "
+                    f"(LAN listener at {lan}:{eff_port} activates when a device is paired)"
+                )
             else:
                 lines.append(
                     f"[WARN] OhMyGame port {lan}:{eff_port} is not reachable — run: "

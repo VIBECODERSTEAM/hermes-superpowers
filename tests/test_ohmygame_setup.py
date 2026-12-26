@@ -915,7 +915,7 @@ def test_interactive_setup_runs_lan_pairing_auto_detects_port_and_does_not_persi
         "list_lan_devices",
         lambda _bin, lan_address="": [{"name": "win10-browser"}],
     )
-    port_checks = iter([False, True])
+    port_checks = iter([False, False, False, True])
     monkeypatch.setattr(ohmygame_env, "check_tcp_port", lambda _h, _p: next(port_checks))
 
     spoken: list[str] = []

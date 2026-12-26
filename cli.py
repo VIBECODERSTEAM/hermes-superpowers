@@ -648,9 +648,13 @@ def _run_ohmygame_setup_interactive(
     dev_count = len(probe.get("devices") or [])
     if probe.get("cli_found") and probe.get("cli_path"):
         if omg["lan_address"] and omg["browser_port"]:
-            port_ready = ohmygame_env.check_tcp_port(omg["lan_address"], omg["browser_port"])
+            # Before pairing, `omg serve --port <n>` listens on 127.0.0.1:<n>;
+            # `omg device pair` binds the LAN interface (10.10.10.x:<n>).
+            lan_open = ohmygame_env.check_tcp_port(omg["lan_address"], omg["browser_port"])
+            local_open = lan_open or ohmygame_env.check_tcp_port("127.0.0.1", omg["browser_port"])
+            port_ready = local_open
             while not port_ready:
-                say(f"\n  [WARN] Port {omg['lan_address']}:{omg['browser_port']} is not reachable yet.")
+                say(f"\n  [WARN] Port {omg['browser_port']} is not listening on 127.0.0.1 or {omg['lan_address']} yet.")
                 for inst in ohmygame_env.format_serve_instructions(
                     omg["lan_address"],
                     omg["browser_port"],
@@ -662,9 +666,13 @@ def _run_ohmygame_setup_interactive(
                 pchoice = _safe_ask(ask, "  Select option [1/2]: ").strip() or "1"
                 if pchoice == "2":
                     break
-                port_ready = ohmygame_env.check_tcp_port(omg["lan_address"], omg["browser_port"])
-            if port_ready:
-                say(f"  [OK] Port {omg['lan_address']}:{omg['browser_port']} is open and listening.")
+                lan_open = ohmygame_env.check_tcp_port(omg["lan_address"], omg["browser_port"])
+                local_open = lan_open or ohmygame_env.check_tcp_port("127.0.0.1", omg["browser_port"])
+                port_ready = local_open
+            if lan_open:
+                say(f"  [OK] Port {omg['lan_address']}:{omg['browser_port']} is open and listening on LAN.")
+            elif port_ready:
+                say(f"  [OK] Engine listening on 127.0.0.1:{omg['browser_port']} (LAN opens during `omg device pair`).")
         else:
             port_ready = False
 
