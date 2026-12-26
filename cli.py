@@ -1861,6 +1861,81 @@ def _print_setup_recommendations(
             say(f"  {line}")
 
 
+def _format_setup_summary_lines(
+    target_profile: str,
+    sp_updates: dict[str, Any],
+    cm_mom_label: str,
+) -> list[str]:
+    """Build grouped, formatted summary lines of all choices selected during setup."""
+    lines: list[str] = []
+    mom_val = sp_updates.get("mom")
+    if isinstance(mom_val, dict) and mom_val.get("provider") and mom_val.get("model"):
+        mom_str = f"{mom_val['provider']}/{mom_val['model']}"
+    else:
+        mom_str = cm_mom_label
+
+    lines.append("Core Superpowers")
+    lines.append(f"  Profile              : {target_profile}")
+    lines.append(f"  Mom takeover model   : {mom_str}")
+    lines.append(
+        f"  Failure thresholds   : {sp_updates.get('worker_review_failures_before_mom')} worker / "
+        f"{sp_updates.get('mom_failures_after_advice_before_human')} Mom"
+    )
+    lines.append(f"  DeepSeek off-peak    : {'on' if sp_updates.get('deepseek_offpeak_only') else 'off'}")
+    lines.append(f"  Calling Mom verify   : {sp_updates.get('calling_mom_verify_gate')}")
+
+    omg = sp_updates.get("ohmygame") if isinstance(sp_updates.get("ohmygame"), dict) else {}
+    lines.append("")
+    lines.append("OhMyGame Stage")
+    if not omg.get("enabled"):
+        lines.append("  Status               : disabled")
+        return lines
+
+    lan = str(omg.get("lan_address") or "auto")
+    port = int(omg.get("browser_port") or 0)
+    url = f"http://{lan}:{port}/p/<project>" if port else f"http://{lan}/p/<project>"
+    lines.append(f"  Status               : enabled")
+    lines.append(f"  Default routing      : {omg.get('default_classification') or 'ask'}")
+    lines.append(f"  Browser URL          : {url}")
+
+    lines.append("")
+    lines.append("Providers & Default Models")
+    provs = omg.get("providers") if isinstance(omg.get("providers"), dict) else {}
+    enabled_provs = [
+        (pid, p) for pid, p in provs.items() if isinstance(p, dict) and p.get("enabled")
+    ]
+    if enabled_provs:
+        for pid, p in enabled_provs:
+            mcount = len(p.get("enabled_models") or [])
+            kind = str(p.get("kind") or "provider")
+            lines.append(f"  Provider ({kind:8s})  : {pid} ({mcount} model(s) enabled)")
+    else:
+        lines.append("  Providers            : (none enabled)")
+
+    defaults = omg.get("defaults") if isinstance(omg.get("defaults"), dict) else {}
+    for cat in ("language", "image", "video", "3d", "audio"):
+        slot = defaults.get(cat) if isinstance(defaults.get(cat), dict) else {}
+        if slot.get("provider") and slot.get("model"):
+            val = f"{slot['provider']}/{slot['model']}"
+        elif slot.get("model"):
+            val = str(slot["model"])
+        else:
+            val = "pick in chat" if cat == "language" else "(unset)"
+        lines.append(f"  Default {cat:8s}     : {val}")
+
+    lines.append("")
+    lines.append("Engine / Tool Plugins")
+    plugins = list(omg.get("plugins") or [])
+    prog_map = omg.get("plugin_programs") if isinstance(omg.get("plugin_programs"), dict) else {}
+    if plugins:
+        for pname in plugins:
+            bpath = str(prog_map.get(pname) or "not detected on PATH")
+            lines.append(f"  {pname:21s}: {bpath}")
+    else:
+        lines.append("  Plugins              : (none selected)")
+    return lines
+
+
 def run_setup(
     args: Any | None = None,
     *,
@@ -2043,6 +2118,21 @@ def run_setup(
                 omg_disabled = dict(omg_cur)
                 omg_disabled["enabled"] = False
                 sp_updates["ohmygame"] = omg_disabled
+
+            if use_menu and _hermes.has_menu():
+                summary_lines = _format_setup_summary_lines(target_profile, sp_updates, cm_mom_label)
+                sidx = _hermes.summary_menu(
+                    f"Setup Summary — profile: {target_profile}",
+                    summary_lines,
+                    [
+                        "Save configuration and exit setup",
+                        "Cancel setup (discard changes)",
+                    ],
+                    default=0,
+                    footer="Review all selected settings above before saving.",
+                )
+                if sidx != 0:
+                    raise SetupCancelled()
 
         elif args is not None and _has_explicit_flags(args):
             if args.mom is not None:

@@ -913,6 +913,132 @@ def text_prompt(
     return result_holder[0]
 
 
+def summary_menu(
+    title: str,
+    summary_lines: list[str],
+    options: list[str],
+    default: int = 0,
+    footer: str | None = None,
+) -> int | None:
+    """Dedicated curses summary screen showing grouped lines above selectable action rows."""
+    import sys
+    import textwrap
+
+    if not sys.stdin.isatty():
+        return None
+    try:
+        import curses
+        from hermes_cli import curses_ui
+    except Exception:
+        return None
+
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+    if not options:
+        return None
+    cursor = max(0, min(default, len(options) - 1))
+    footer_text = (footer or "").strip()
+    footer_lines = [line.strip() for line in footer_text.splitlines() if line.strip()]
+    result_holder: list[int | None] = [None]
+
+    def _draw(stdscr):
+        nonlocal cursor
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        try:
+            curses_ui._init_colors(curses, True)
+        except Exception:
+            pass
+        scroll = 0
+        while True:
+            stdscr.clear()
+            max_y, max_x = stdscr.getmaxyx()
+            width = max(20, max_x - 4)
+            curses_ui._addnstr(stdscr, 0, 2, title, max(1, max_x - 3), curses.A_BOLD)
+            curses_ui._addnstr(
+                stdscr, 1, 2, "↑/↓ move • PgUp/PgDn scroll summary • ENTER select • ESC cancel",
+                max(1, max_x - 3), curses.A_DIM,
+            )
+
+            wrapped_summary: list[str] = []
+            for raw in summary_lines:
+                if not raw.strip():
+                    wrapped_summary.append("")
+                else:
+                    wrapped_summary.extend(textwrap.wrap(raw, width=width) or [""])
+
+            wrapped_footer: list[str] = []
+            for raw in footer_lines:
+                wrapped_footer.extend(textwrap.wrap(raw, width=width) or [""])
+
+            reserve_bottom = len(options) + 2 + (len(wrapped_footer) + 1 if wrapped_footer else 0)
+            body_start = 3
+            body_height = max(1, max_y - body_start - reserve_bottom)
+            max_scroll = max(0, len(wrapped_summary) - body_height)
+            scroll = max(0, min(scroll, max_scroll))
+
+            for offset in range(body_height):
+                idx = scroll + offset
+                if idx >= len(wrapped_summary):
+                    break
+                line = wrapped_summary[idx]
+                attr = curses.A_BOLD if (line and not line.startswith(" ")) else curses.A_NORMAL
+                curses_ui._addnstr(stdscr, body_start + offset, 2, line, max(1, max_x - 3), attr)
+
+            opt_start = body_start + body_height + 1
+            for i, label in enumerate(options):
+                y = opt_start + i
+                if y >= max_y - 1:
+                    break
+                is_cur = (i == cursor)
+                arrow = "→" if is_cur else " "
+                radio = "●" if i == default else "○"
+                prefix = f" {arrow} ({radio}) {label}"
+                attr = curses.A_REVERSE if is_cur else curses.A_NORMAL
+                curses_ui._addnstr(stdscr, y, 1, prefix, max(1, max_x - 2), attr)
+
+            if wrapped_footer:
+                fstart = opt_start + len(options) + 1
+                for offset, line in enumerate(wrapped_footer):
+                    y = fstart + offset
+                    if y < max_y - 1:
+                        curses_ui._addnstr(stdscr, y, 2, line, max(1, max_x - 3), curses.A_DIM)
+
+            stdscr.refresh()
+            ch = stdscr.getch()
+            if ch in (27, 3):  # ESC / Ctrl+C
+                result_holder[0] = None
+                return
+            if ch in (curses.KEY_UP, ord("k")):
+                cursor = (cursor - 1) % len(options)
+            elif ch in (curses.KEY_DOWN, ord("j")):
+                cursor = (cursor + 1) % len(options)
+            elif ch == curses.KEY_PPAGE:
+                scroll = max(0, scroll - max(1, body_height // 2))
+            elif ch == curses.KEY_NPAGE:
+                scroll = min(max_scroll, scroll + max(1, body_height // 2))
+            elif ch in (curses.KEY_ENTER, 10, 13):
+                result_holder[0] = cursor
+                return
+
+    try:
+        curses.wrapper(_draw)
+    except (KeyboardInterrupt, curses.error):
+        return None
+    finally:
+        try:
+            curses_ui.flush_stdin()
+            sys.stdout.flush()
+        except Exception:
+            pass
+    return result_holder[0]
+
+
 def explicit_cli_profile() -> str | None:
     """Return profile explicitly requested via ``-p`` / ``--profile``, or None when omitted."""
     try:

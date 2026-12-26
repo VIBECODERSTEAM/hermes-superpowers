@@ -1538,6 +1538,50 @@ def test_parse_auth_respond_prompt_handles_real_openai_codex_output():
     assert ohmygame_env.parse_auth_respond_prompt("All done!") is None
 
 
+def test_format_setup_summary_lines_groups_all_selected_choices():
+    import cli
+
+    sp_updates = {
+        "mom": {"provider": "openai-codex", "model": "gpt-6.3-astra"},
+        "worker_review_failures_before_mom": 4,
+        "mom_failures_after_advice_before_human": 1,
+        "deepseek_offpeak_only": False,
+        "calling_mom_verify_gate": "on",
+        "ohmygame": {
+            "enabled": True,
+            "default_classification": "designed",
+            "lan_address": "hermes-lan.local",
+            "browser_port": 35847,
+            "providers": {
+                "google": {"enabled": True, "kind": "provider", "enabled_models": ["gemini-nano-banana-3"]},
+                "openai-codex": {"enabled": True, "kind": "provider", "enabled_models": ["gpt-6.3-astra"]},
+            },
+            "defaults": {
+                "language": {"provider": "openai-codex", "model": "gpt-6.3-astra"},
+                "image": {"provider": "gemini", "model": "gemini-nano-banana-3"},
+                "video": {"provider": "", "model": ""},
+                "3d": {"provider": "", "model": ""},
+                "audio": {"provider": "", "model": ""},
+            },
+            "plugins": ["godot"],
+            "plugin_programs": {"godot": "/usr/local/bin/godot4"},
+        },
+    }
+    lines = cli._format_setup_summary_lines("hexlords", sp_updates, "Inherit from calling-mom")
+    joined = "\n".join(lines)
+    assert "Core Superpowers" in joined
+    assert "hexlords" in joined
+    assert "OhMyGame Stage" in joined
+    assert "http://hermes-lan.local:35847/p/<project>" in joined
+    assert "Providers & Default Models" in joined
+    assert "google (1 model(s) enabled)" in joined
+    assert "openai-codex/gpt-6.3-astra" in joined
+    assert "gemini/gemini-nano-banana-3" in joined
+    assert "Engine / Tool Plugins" in joined
+    assert "/usr/local/bin/godot4" in joined
+
+
+
 
 
 
