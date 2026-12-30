@@ -84,7 +84,7 @@ Subagent (general-purpose):
     - Tests verify real behavior, not mocks?
     - Edge cases covered?
     - Integration tests where they matter?
-    - All tests passing?
+    - All tests passing (on Kanban `[review]` cards, rely on a matching fresh `calling-mom` `verified` pass for the same unchanged code/scope without repeating the full suite; investigate weak assertions or gaps directly)?
 
     **Production readiness:**
     - Migration strategy if schema changed?

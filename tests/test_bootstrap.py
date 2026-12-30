@@ -82,6 +82,8 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     assert "full card commits" in rev_res["context"].lower()
     assert "callers" in rev_res["context"].lower()
     assert "verified" in rev_res["context"].lower()
+    assert "without repeating the full suite" in rev_res["context"].lower()
+    assert "same `verify:` scope" in rev_res["context"].lower()
     assert "already in the initial prompt" in rev_res["context"].lower()
     assert "--stat" in rev_res["context"]
     assert "mnemosyne" not in rev_res["context"].lower()
@@ -92,11 +94,15 @@ def test_worker_and_reviewer_roles_receive_distinct_bootstraps(tmp_path, fake_he
     verify_skill = (ROOT / "skills" / "verification-before-completion" / "SKILL.md").read_text(encoding="utf-8")
     assert "calling-mom" in verify_skill.lower()
     assert "pytest -q" in verify_skill
+    assert "independent code review" in verify_skill.lower()
+    assert "without repeating the full suite" in verify_skill.lower()
 
     review_skill = (ROOT / "skills" / "requesting-code-review" / "SKILL.md").read_text(encoding="utf-8")
     assert "<prev_sha>..HEAD" not in review_skill
     assert "Trace Compatibility & Callers" in review_skill
     assert "Reuse Verified Checks" in review_skill
+    assert "without routinely repeating the entire suite" in review_skill.lower()
+    assert "unreliable" in review_skill.lower()
 
     plan_skill = (ROOT / "skills" / "writing-plans" / "SKILL.md").read_text(encoding="utf-8")
     assert "ASD-STE100" in plan_skill

@@ -108,6 +108,7 @@ Skip any step = lying, not verifying
 - **Inner TDD edits:** Run the underlying test runner directly on the specific test file or test case (e.g. `pytest -q <file> -k <name>`) during RED → GREEN iterations rather than running heavy full-stack `verify:` harnesses on every edit. Limit regression checks to directly modified modules, reserving cross-card and whole-repository suites for `[Final Review]`.
 - **When `calling-mom` verify gate is active and the card has a `verify:` line:** After fresh targeted tests pass on the modified modules, commit and call `kanban_complete` so `calling-mom` executes the card's authoritative `verify:` gate once (no duplicate full-harness run right before handoff).
 - **When `calling-mom` is disabled/absent or the card lacks a `verify:` line:** Run the card's full verification command once fresh before calling `kanban_complete` — the full Iron Law above applies with zero exceptions.
+- **Independent code review (`[review]` cards):** A fresh passing `calling-mom` `verified` result for the same unchanged code (`HEAD` SHA, clean checkout) and the same `verify:` scope counts as valid verification evidence. Reviewers may rely on and cite that pass without repeating the full suite, while independently auditing the diff, spec, callers, and test assertions. Run targeted checks to investigate weak assertions or gaps, and run or require fresh full verification when explicitly requested, on `[Final Review]`, or whenever prior results are missing, stale, unreliable, or cover a different commit or scope.
 
 ## When To Apply
 

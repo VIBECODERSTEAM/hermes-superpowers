@@ -177,7 +177,7 @@ def _build_reviewer_bootstrap(skills_dir: str) -> str:
         "2. **Diff & Scope:**",
         "   - **Full Card Review:** Inspect full card commits on every pass (`git log`, `git diff --stat` with `--stat` before `--`, then `git diff -U3` on changed files; `<base>..HEAD` on `[Final Review]`).",
         "   - **Compatibility & Prior Findings:** Verify every prior `changes_requested` finding and trace callers, DTOs, and consumers of modified symbols for cross-file compatibility. On re-reviews, restrict new findings on previously approved code to genuine Critical or Important spec, security, data, financial, or contract bugs.",
-        "   - **Verification Reuse:** When `calling-mom` stamped `verified` on clean `HEAD`, accept that pass and inspect test assertions directly; run targeted checks only if an assertion looks weak. Run full verification on `[Final Review]` or when `verify:` is missing or stale.",
+        "   - **Verification Reuse:** When `calling-mom` stamped a passing `verified` result for the same unchanged code (clean `HEAD`) and the same `verify:` scope, rely on that pass without repeating the full suite; cite it in your verdict and independently inspect the diff, callers, and test assertions. Run targeted checks to investigate weak assertions or specific gaps. Run or require fresh full verification on `[Final Review]`, when explicitly required, or when prior results are missing, stale, unreliable, or cover a different commit or scope.",
         "3. **Two-Stage Gate:**",
         "   - **Stage 1 (Spec):** Confirm every required behavior, constraint, and edge case is implemented and tested.",
         "   - **Stage 2 (Quality):** Verify modularity, security, error handling, wire/DTO compatibility, and real test assertions.",

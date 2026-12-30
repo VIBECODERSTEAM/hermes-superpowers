@@ -31,7 +31,7 @@ Call `superpowers_publish_plan` with:
 ## Phase 3: How Cards Execute & Escalate (All Inside One Card)
 
 Every implementation card stays on the **same card** through all retries and reviews — never create extra retry/fix cards:
-1. **Attempt 1 (Regular Worker):** Implements via TDD (`test-driven-development`), commits to the shared worktree, calls `kanban_complete` -> `calling-mom` runs `verify:` and routes `[review]` to the independent `reviewer` profile.
+1. **Attempt 1 (Regular Worker):** Implements via TDD (`test-driven-development`), commits to the shared worktree, calls `kanban_complete` -> `calling-mom` runs `verify:` and routes `[review]` to the independent `reviewer` profile, which relies on that passing `verified` result for the same unchanged code and scope while independently auditing the diff, spec, callers, and test assertions.
 2. **1st Failed Review (`changes_requested` #1):** The independent reviewer's `file:line` findings return directly to the Worker for Attempt 2 on the same card (no redundant Superpowers Mom summary call; `calling-mom`'s mid-run advisor remains available during worker execution).
 3. **2nd Failed Review (`changes_requested` #2):** Superpowers upgrades the existing card's `model_override` to **Mom-grade** for Attempt 3+, preserving prompt-cache prefixes and full card history.
 4. **Subsequent Failures Under Mom:** `calling-mom`'s native advisory & **Olymp** mechanisms remain 100% preserved — Mom is nudged to consult native `second_opinion` (which runs `calling-mom`'s `_GATE` and Olymp caps) before the card is ever parked for human input.
