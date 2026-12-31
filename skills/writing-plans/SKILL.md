@@ -5,16 +5,18 @@ description: Use when you have an approved design spec for a multi-step task, be
 
 # Writing Plans (Hermes-Native)
 
-Write bite-sized, unambiguous implementation plans interactively in the current Hermes chat session (tracked by a protected `[planning] [human] [local-only]` milestone card — never dispatched to workers or `calling-mom`), ready for Hermes Kanban execution (`superpowers:kanban-driven-development`) with strict TDD, `calling-mom` verification (`verify:`), and independent per-card `[review]`.
+Write unambiguous, task-sized implementation plans interactively in the current Hermes chat session (tracked by a protected `[planning] [human] [local-only]` milestone card) for Hermes Kanban execution (`superpowers:kanban-driven-development`) with TDD, `calling-mom` verification (`verify:`), and independent per-card `[review]`.
 
-**Announce at start:** "I'm using `superpowers:writing-plans` to create the implementation plan."
+**Announce at start:** `"Using superpowers:writing-plans to create the implementation plan."`
 
-**Milestone card & attachments:** Reuse the single `[planning] [human] [local-only]` card opened when `[brainstorming]` or `[ohmygame-design]` completed/skipped (or create one via `superpowers_brainstorm_card(action="start", stage="planning", topic=...)`). Planning accepts `IDEA.MD` plus optional approved `DESIGN_UI.MD` (or `ohmygame-design` skip reason) and optional Option D migration metadata (`old_project_dir`, `migration_mode`, `old_project_retired`), and produces/maintains two separate linked attachment files under `<project>/.superpowers/attachments/`:
-- **Design Spec & Q/A (gameplay, rules, software architecture):** `<project>/.superpowers/attachments/DESIGN.MD`
-- **Implementation Plan & Q/A (referencing `DESIGN_UI.MD` for UI tasks when approved):** `<project>/.superpowers/attachments/PLAN.MD`
-- **Graphical Design Reference (optional, when approved in `ohmygame-design`):** `<project>/.superpowers/attachments/DESIGN_UI.MD`
+## Milestone Card and Stage Attachments
 
-Keep `DESIGN.MD` and `PLAN.MD` updated as you refine design and plan details together in chat (user path preferences override).
+Reuse the `[planning] [human] [local-only]` card created when `[brainstorming]` or `[ohmygame-design]` completed or skipped (or open one via `superpowers_brainstorm_card(action="start", stage="planning", topic=...)`). Read `IDEA.MD`, optional approved `DESIGN_UI.MD` (or `ohmygame-design` skip reason), and optional migration metadata (`old_project_dir`, `migration_mode`, `old_project_retired`). Maintain these linked attachments under `<project>/.superpowers/attachments/` (unless the user specifies another path):
+- **Design Spec & Q/A:** `<project>/.superpowers/attachments/DESIGN.MD` (gameplay, domain rules, software architecture).
+- **Implementation Plan & Q/A:** `<project>/.superpowers/attachments/PLAN.MD` (referencing `DESIGN_UI.MD` for UI tasks when approved).
+- **Graphical Design Reference (optional):** `<project>/.superpowers/attachments/DESIGN_UI.MD`.
+
+Keep `DESIGN.MD` and `PLAN.MD` updated during interactive refinement.
 
 ## Plan Header Template
 
@@ -40,19 +42,19 @@ Keep `DESIGN.MD` and `PLAN.MD` updated as you refine design and plan details tog
 Each task becomes **one sequential Kanban implementation card** running inside the plan's shared git worktree (`dir:<worktree_path>`):
 - Size each task so it carries its own RED -> GREEN test cycle and merits an independent `[review]` pass.
 - Write **new** card briefs in **Simplified Technical English (ASD-STE100)**: use short active-voice sentences, plain technical verbs, and zero filler prose.
-- Keep each card small without losing technical precision: include exact **Files**, **Interfaces** (Consumes / Produces signatures), **Tests**, and one explicit **`verify_command`** whose executable is in `calling_mom.verify.allow` (e.g., `pytest tests/test_foo.py -q`, `npm test`, `go test ./...`).
+- Include exact **Files**, **Interfaces** (Consumes / Produces signatures), **Tests**, and one explicit **`verify_command`** whose executable is listed in `calling_mom.verify.allow` (for example `pytest tests/test_foo.py -q`, `npm test`, `go test ./...`).
 - Cite exact section headings or line ranges in `PLAN.MD` / `DESIGN.MD` instead of pasting multi-kilobyte spec excerpts or repeating global constraints and workflow boilerplate in every card.
 
 ## Self-Review Checklist
 
-Before handing off:
-1. Every spec requirement maps to a task.
-2. Every step lets an implementer write one unambiguous thing (no "TBD" or vague placeholders).
-3. Function names, parameters, and return types match across producer and consumer tasks.
-4. Every Review Focus item has a covering test.
+Before presenting the plan:
+1. Verify every spec requirement maps to at least one task.
+2. Verify every step specifies one unambiguous deliverable with zero TBD placeholders.
+3. Verify function names, parameters, and return types match across producer and consumer tasks.
+4. Verify every Review Focus item has a covering automated test.
 
 ## Execution Handoff
 
-Link the saved plan and ask your human partner to confirm it and choose the execution mode:
-- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks the `[planning]` milestone card `done` (with Spec & Plan links), and publishes strictly sequential `[review]` cards + `[crit]` Final Whole-Branch Review + protected `[Decision]` card via `superpowers_publish_plan` (pass optional `design_ui_path` alongside `spec_path` pointed at `DESIGN.MD` when `DESIGN_UI.MD` was approved), supervised by `calling-mom`.
-- **Inline (`superpowers:executing-plans`):** Marks the `[planning]` milestone card `done` and executes sequentially in the current chat session without dispatching Kanban workers.
+Link the saved plan and ask the user to approve it and choose the execution mode:
+- **Kanban-driven (`superpowers:kanban-driven-development`, Recommended):** Creates one shared git worktree, marks `[planning]` `done` with spec/plan links, and publishes sequential `[review]` cards + `[Final Review] [crit]` + protected `[Decision]` card via `superpowers_publish_plan` (passing optional `design_ui_path` alongside `spec_path` pointed at `DESIGN.MD` when `DESIGN_UI.MD` was approved).
+- **Inline (`superpowers:executing-plans`):** Marks `[planning]` `done` and executes tasks sequentially inside the current chat session without dispatching Kanban workers.

@@ -5,18 +5,19 @@ description: Use when addressing reviewer changes_requested feedback, Mom second
 
 # Receiving Code Review (Hermes Kanban)
 
-Respond to reviewer findings and Mom/Olymp advisory comments with technical rigor, not performative agreement.
+Verify every reviewer finding and advisory note against the codebase and Design Spec before editing.
 
 ## Mandatory Steps on a Returned Card
 
-1. **Read Full Card History (`kanban_show`):** Read the reviewer's `changes_requested` findings, any `[superpowers/mom-advice]` comment (after rejection #1), any `[superpowers/review-escalation]` note (after rejection #2), and any `[architecture/second_opinion]` / Olymp advice.
-2. **Verify Before Editing:**
-   - Check every cited `file:line` directly in `HERMES_KANBAN_WORKSPACE`.
-   - Confirm whether each Critical/Important finding reflects a real bug, spec gap, or missing test.
+1. **Read Full Card History (`kanban_show`):** Review the `changes_requested` findings, any `[superpowers/review-escalation]` note, and any `[architecture/second_opinion]` or Olymp guidance already in the prompt (call `kanban_show` when full card history is needed or when inspecting another card).
+2. **Verify Each Finding in Code:**
+   - Inspect every cited `file:line` directly in `HERMES_KANBAN_WORKSPACE`.
+   - Confirm whether each Critical or Important finding identifies a real defect, spec gap, or missing test.
 3. **Fix with Strict TDD:**
-   - For each valid finding, write or update a failing test reproducing the issue (`RED`), implement the minimal fix (`GREEN`), and run the card's full `verify:` test command.
-   - If a finding conflicts with the Design Spec (binding authority) or is technically incorrect, explain your evidence clearly in a `kanban_comment` citing the spec/code.
-4. **When Stuck After Escalation:**
-   - If you are running on Mom after a failed review and still hit a structural or architectural wall, call `calling-mom`'s native `second_opinion` tool (preserving Olymp's advisory gate) before editing or giving up.
-   - If a human decision is genuinely required, call `kanban_block(kind="needs_input")` with a concise question.
-5. **Resubmit on the Same Card:** Commit your fixes cleanly and call `kanban_complete` with the commit hashes and verification output — never create a new card for retries.
+   - For each valid finding, write or update a failing test reproducing the defect (`RED`), implement the minimal fix (`GREEN`), and run targeted tests on the modified modules.
+   - When `calling-mom` verify gate is disabled/absent or the card lacks a `verify:` line, run the card's full verification command once fresh before handoff; when `calling-mom` verify gate is active on a card with `verify:`, commit after targeted tests pass so `calling-mom` runs `verify:` once.
+   - If a finding contradicts the Design Spec (binding authority) or is technically incorrect, post your code/spec evidence in `kanban_comment`.
+4. **Escalate Structural Blockers:**
+   - When running on Mom after repeated review rejections and facing an architectural conflict, call `second_opinion` before editing or blocking.
+   - When a user decision is genuinely required, call `kanban_block(kind="needs_input")` with a concise question and options.
+5. **Resubmit on the Same Card:** Commit fixes cleanly in `HERMES_KANBAN_WORKSPACE` and call `kanban_complete` with commit SHAs and test evidence. Keep all retries on the existing card.

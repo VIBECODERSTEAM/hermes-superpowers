@@ -4,30 +4,30 @@ description: Use when starting any Hermes session - establishes how to find and 
 ---
 
 <SUBAGENT-STOP>
-If you were dispatched as a `delegate_task` subagent to execute a specific task, ignore this skill.
+When dispatched as a `delegate_task` subagent for a specific task, ignore this skill.
 </SUBAGENT-STOP>
 
 <EXTREMELY-IMPORTANT>
-If there is even a 1% chance a skill applies to what you are doing, you MUST invoke it before replying or acting.
+Invoke every applicable skill via `skill_view("superpowers:<skill>")` before replying or acting.
 </EXTREMELY-IMPORTANT>
 
-## The Rule
+## Core Routing Rules
 
-1. **Invoke relevant skills BEFORE any response or action** — including clarifying questions, exploring files, or checking git status.
-2. **Process skills come first:**
-   - New feature, redesign, or creative work -> `superpowers:brainstorming` first (ALWAYS in the current Hermes chat session — never ask where design or planning should live).
+1. **Load skills first:** Invoke relevant skills before asking clarifying questions, exploring files, or checking git status.
+2. **Select the process skill by stage:**
+   - New feature, redesign, or creative work -> `superpowers:brainstorming` (always in the current interactive Hermes chat).
    - Designed projects after brainstorming -> `superpowers:ohmygame-design` (`[ohmygame-design]` card, `IDEA.MD` -> `DESIGN_UI.MD`); approved or skipped `ohmygame-design` -> `superpowers:writing-plans`.
-   - Non-designed projects after brainstorming -> `superpowers:writing-plans` directly (`[planning]` card, `DESIGN.MD` + `PLAN.MD`).
+   - Non-designed projects after brainstorming -> `superpowers:writing-plans` (`[planning]` card, `DESIGN.MD` + `PLAN.MD`).
    - Bug, test failure, or unexpected behavior -> `superpowers:systematic-debugging`.
    - Approved plan -> `superpowers:kanban-driven-development` (Hermes Kanban + Calling Mom) or `superpowers:executing-plans` (explicit inline fallback).
-3. Announce `"Using superpowers:<skill> to <purpose>"` and follow the skill faithfully.
+3. **Announce and follow:** State `"Using superpowers:<skill> to <purpose>"` and follow the loaded skill.
 
 ## Hermes Ecosystem Integration
 
-- **Project Board & Per-Stage Chat Milestone Cards:** Before asking project questions, ensure a project Kanban board exists (auto-created with the project name if missing) and an active `[brainstorming] [human] [local-only]` card exists (`superpowers_brainstorm_card`). Interactive stages (`brainstorming` -> `IDEA.MD`, optional `ohmygame-design` -> `DESIGN_UI.MD`, `planning` -> `DESIGN.MD` + `PLAN.MD`, final decision) ALWAYS run in chat with protected milestone cards under `.superpowers/attachments/` — workers and `calling-mom` never process them.
-- **Session Refresh (`superpowers:refresh-session`):** Move Brainstorming -> Planning into a fresh window (optionally with a stronger model) or refresh a long polishing chat via `/refresh-session` (`superpowers_session_handoff`), writing a timestamped `.superpowers/handoffs/HANDOFF-*.md` and locking the old session. Use `superpowers:refresh-session resume` to choose and reload any handoff manually.
-- **Human Branch Finishing Gate:** Never merge, push, open a PR, or delete a worktree automatically after Final Whole-Branch Review; wait for the human's explicit choice via `superpowers:finishing-a-development-branch`.
+- **Project Board & Milestone Cards:** Ensure a project Kanban board and an active `[brainstorming] [human] [local-only]` card exist (`superpowers_brainstorm_card`) before asking project questions. Keep interactive stages (`brainstorming` -> `IDEA.MD`, optional `ohmygame-design` -> `DESIGN_UI.MD`, `planning` -> `DESIGN.MD` + `PLAN.MD`, final decision) in chat with protected milestone cards linked to `.superpowers/attachments/`.
+- **Session Refresh (`superpowers:refresh-session`):** Move between stages or refresh a long chat via `/refresh-session` (`superpowers_session_handoff`), writing a timestamped `.superpowers/handoffs/HANDOFF-*.md` and locking the closed session. Use `superpowers:refresh-session resume` to select and reload a handoff.
+- **Human Integration Gate:** Never merge, push, open a PR, or delete a worktree automatically after Final Whole-Branch Review; wait for explicit user approval via `superpowers:finishing-a-development-branch`.
 
 ## Platform Reference
 
-Hermes tool mapping lives in `references/hermes-tools.md` (already included in your session bootstrap). Project and profile instructions (and direct user requests) take precedence over skills.
+Hermes tool mapping lives in `references/hermes-tools.md` (included in the session bootstrap). Direct user instructions and project/profile rules take precedence over skills.
